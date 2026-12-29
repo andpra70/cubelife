@@ -2,14 +2,20 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, LayoutGrid, Volume2, VolumeX } from 'lucide-react';
 import { MECHANIC_BY_ID } from './data/mechanics';
 import { buildCourseLayout } from './physics/courseLayouts';
+import {
+  CourseLengthPreset,
+  generateArticulatedCourse,
+} from './physics/levelGenerator';
 import { RapierPhysicsWorld } from './physics/rapierWorld';
 import { InputState, MovementController } from './physics/movementController';
+import { WebGPUNeuralTrainer } from './ml/webgpuNeuralAgent';
 import {
   CameraMode,
   CourseLayout,
   DEFAULT_PHYSICS_PARAMS,
   HudSnapshot,
   MechanicId,
+  MLTrainingStats,
   PhysicsParams,
   RaytracerBackend,
   RendererMode,
@@ -24,6 +30,21 @@ import { ProceduralSoundFX } from './engine/soundEffects';
 import { ControlDock } from './components/ControlDock';
 import { GuideDrawer } from './components/GuideDrawer';
 import { ReferenceModal } from './components/ReferenceModal';
+
+const INITIAL_ML_STATS: MLTrainingStats = {
+  generation: 0,
+  maxGenerations: 45,
+  isTraining: false,
+  backend: 'cpu-float32',
+  bestFitness: 0,
+  avgFitness: 0,
+  bestProgressPct: 0,
+  bestFalls: 0,
+  solved: false,
+  fitnessHistory: [],
+  populationSize: 40,
+  policyReady: false,
+};
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
@@ -43,6 +64,10 @@ export default function App() {
   const [guideOpen, setGuideOpen] = useState(false);
   const [refModalOpen, setRefModalOpen] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(false);
+  const [coursePreset, setCoursePreset] = useState<CourseLengthPreset>('long');
+  const [courseSeed, setCourseSeed] = useState<number | null>(null);
+  const [aiActive, setAiActive] = useState(false);
+  const [mlStats, setMlStats] = useState<MLTrainingStats>(INITIAL_ML_STATS);
   const [ready, setReady] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
 
@@ -63,6 +88,7 @@ export default function App() {
   const stateRef = useRef({
     activeMechanic,
     activeMode,
+    aiActive,
     rendererMode,
     showVectors,
     showEdges,
@@ -72,6 +98,7 @@ export default function App() {
   stateRef.current = {
     activeMechanic,
     activeMode,
+    aiActive,
     rendererMode,
     showVectors,
     showEdges,
@@ -86,6 +113,9 @@ export default function App() {
   const layoutRef = useRef<CourseLayout | null>(null);
   const raytracerRef = useRef<RaytracerEngine | null>(null);
   const soundRef = useRef<ProceduralSoundFX | null>(null);
+  const trainerRef = useRef<WebGPUNeuralTrainer | null>(null);
+  const trainingCancelRef = useRef(false);
+  const goalPauseRef = useRef(0);
 
   // Keyboard input ref with edge-triggered press flags
   const keysRef = useRef({
@@ -105,6 +135,10 @@ export default function App() {
 
   // Switch active mechanic course
   const applyMechanic = useCallback((id: MechanicId) => {
+    trainingCancelRef.current = true;
+    trainerRef.current?.setTrainingFlag(false);
+    goalPauseRef.current = 0;
+
     const layout = buildCourseLayout(id);
     layoutRef.current = layout;
     if (physicsRef.current) {
@@ -119,18 +153,74 @@ export default function App() {
     if (fallback2dRef.current) {
       fallback2dRef.current.loadCourse(layout);
     }
+    setAiActive(false);
     setActiveMechanic(id);
     setActiveMode('demo');
+    if (id === 'generated_course') {
+      setCourseSeed(layout.seed ?? null);
+      const tr = new WebGPUNeuralTrainer(layout, stateRef.current.params);
+      trainerRef.current = tr;
+      tr.ensureBackend().then(() => {
+        if (trainerRef.current === tr) setMlStats(tr.getStats());
+      });
+      setMlStats(tr.getStats());
+    }
+  }, []);
+
+  const handleGenerateCourse = useCallback(
+    (presetOverride?: CourseLengthPreset) => {
+      const usePreset = presetOverride ?? coursePreset;
+      trainingCancelRef.current = true;
+      goalPauseRef.current = 0;
+
+      const seed = Math.floor(Math.random() * 90000) + 1000;
+      const layout = generateArticulatedCourse(seed, usePreset);
+      layoutRef.current = layout;
+      if (physicsRef.current) {
+        physicsRef.current.rebuild(layout);
+      }
+      if (controllerRef.current) {
+        controllerRef.current.reset(layout);
+      }
+      if (studioRef.current) {
+        studioRef.current.loadCourse(layout);
+      }
+      if (fallback2dRef.current) {
+        fallback2dRef.current.loadCourse(layout);
+      }
+
+      const tr = new WebGPUNeuralTrainer(layout, stateRef.current.params);
+      trainerRef.current = tr;
+      setMlStats(tr.getStats());
+      tr.ensureBackend().then(() => {
+        if (trainerRef.current === tr) setMlStats(tr.getStats());
+      });
+
+      setCoursePreset(usePreset);
+      setCourseSeed(seed);
+      setAiActive(false);
+      setActiveMechanic('generated_course');
+      setActiveMode('demo');
+    },
+    [coursePreset]
+  );
+
+  const handleStopTraining = useCallback(() => {
+    trainingCancelRef.current = true;
+    trainerRef.current?.setTrainingFlag(false);
+    setMlStats((prev) => ({ ...prev, isTraining: false }));
   }, []);
 
   const handleReset = useCallback(() => {
     const layout = layoutRef.current;
+    goalPauseRef.current = 0;
     if (physicsRef.current && layout) {
       physicsRef.current.rebuild(layout);
     }
     if (controllerRef.current && layout) {
       controllerRef.current.reset(layout);
     }
+    trainerRef.current?.resetPlaybackState();
     if (studioRef.current) {
       studioRef.current.effects.clearParticles();
       studioRef.current.resetCamera();
@@ -139,6 +229,63 @@ export default function App() {
       fallback2dRef.current.clearParticles();
     }
   }, []);
+
+  const handleStartTraining = useCallback(async () => {
+    if (stateRef.current.activeMechanic !== 'generated_course' || !trainerRef.current) {
+      handleGenerateCourse(coursePreset);
+      await new Promise((r) => window.setTimeout(r, 30));
+    }
+    const trainer = trainerRef.current;
+    const layout = layoutRef.current;
+    if (!trainer || !layout) return;
+
+    trainingCancelRef.current = false;
+    trainer.reset(layout, stateRef.current.params);
+    trainer.setTrainingFlag(true);
+    setAiActive(false);
+    setActiveMode('demo');
+    setMlStats(trainer.getStats());
+
+    let latest = trainer.getStats();
+    while (
+      !trainingCancelRef.current &&
+      trainerRef.current === trainer &&
+      latest.generation < latest.maxGenerations
+    ) {
+      latest = await trainer.stepGeneration();
+      if (trainerRef.current !== trainer) break;
+      setMlStats(latest);
+
+      // Stop early once solved cleanly with zero errors and refined a few generations
+      if (latest.solved && latest.generation >= 12) {
+        break;
+      }
+      await new Promise((r) => window.setTimeout(r, 12));
+    }
+
+    if (trainerRef.current === trainer) {
+      trainer.setTrainingFlag(false);
+      const finalStats = trainer.getStats();
+      setMlStats(finalStats);
+      if (finalStats.policyReady && !trainingCancelRef.current) {
+        handleReset();
+        setAiActive(true);
+        setActiveMode('demo');
+      }
+    }
+  }, [coursePreset, handleGenerateCourse, handleReset]);
+
+  const handleToggleAI = useCallback(() => {
+    if (!trainerRef.current?.getStats().policyReady) return;
+    setAiActive((prev) => {
+      const next = !prev;
+      if (next) {
+        handleReset();
+        setActiveMode('demo');
+      }
+      return next;
+    });
+  }, [handleReset]);
 
   const handleChangeCamera = useCallback((mode: CameraMode) => {
     setCameraMode(mode);
@@ -244,7 +391,8 @@ export default function App() {
         k.slowWalk = true;
       }
 
-      if (tookManual && stateRef.current.activeMode === 'demo') {
+      if (tookManual && (stateRef.current.activeMode === 'demo' || stateRef.current.aiActive)) {
+        setAiActive(false);
         setActiveMode('manual');
       }
     };
@@ -366,14 +514,50 @@ export default function App() {
           k.slideQueued = false;
           k.swingQueued = false;
 
+          let externalInput: InputState | null = null;
+          if (
+            cur.aiActive &&
+            cur.activeMechanic === 'generated_course' &&
+            cur.activeMode === 'demo' &&
+            trainerRef.current
+          ) {
+            externalInput = trainerRef.current.predictLive(
+              controller.pos.x,
+              controller.pos.y,
+              controller.pos.z,
+              controller.vel.x,
+              controller.vel.y,
+              controller.grounded,
+              controller.railCoyoteTimer
+            );
+          }
+
           const telemetry = controller.step(
             dt,
             physics,
             cur.params,
             manualInput,
-            cur.activeMode === 'demo',
-            cur.showVectors
+            cur.activeMode === 'demo' && !externalInput,
+            cur.showVectors,
+            externalInput
           );
+
+          if (externalInput) {
+            if (telemetry.reachedGoal) {
+              goalPauseRef.current += dt;
+              telemetry.demoPhase = 'Traguardo raggiunto dal modello AI!';
+              if (goalPauseRef.current > 1.6 && layoutRef.current) {
+                goalPauseRef.current = 0;
+                physics.rebuild(layoutRef.current);
+                controller.reset(layoutRef.current);
+                trainerRef.current?.resetPlaybackState();
+              }
+            } else {
+              goalPauseRef.current = 0;
+              const be = trainerRef.current?.getStats().backend === 'webgpu' ? 'WebGPU' : 'CPU';
+              telemetry.demoPhase = `Esecuzione autonoma AI (${be})`;
+            }
+          }
 
           if (telemetry.frameEvent) {
             sound.play(telemetry.frameEvent);
@@ -443,6 +627,7 @@ export default function App() {
 
     return () => {
       disposed = true;
+      trainingCancelRef.current = true;
       cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
       removeResize?.();
@@ -581,7 +766,10 @@ export default function App() {
         activeMechanic={activeMechanic}
         onSelectMechanic={applyMechanic}
         activeMode={activeMode}
-        onToggleMode={setActiveMode}
+        onToggleMode={(mode) => {
+          if (mode === 'manual') setAiActive(false);
+          setActiveMode(mode);
+        }}
         onReset={handleReset}
         rendererMode={rendererMode}
         onChangeRenderer={setRendererMode}
@@ -597,6 +785,15 @@ export default function App() {
         onResetParams={() => setParams(DEFAULT_PHYSICS_PARAMS)}
         collapsed={dockCollapsed}
         onToggleCollapsed={() => setDockCollapsed((v) => !v)}
+        coursePreset={coursePreset}
+        onChangeCoursePreset={setCoursePreset}
+        onGenerateCourse={handleGenerateCourse}
+        mlStats={mlStats}
+        onStartTraining={handleStartTraining}
+        onStopTraining={handleStopTraining}
+        aiActive={aiActive}
+        onToggleAI={handleToggleAI}
+        courseSeed={courseSeed}
       />
 
       {/* Interactive Explanatory Guide */}

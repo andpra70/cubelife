@@ -85,7 +85,9 @@ export class Canvas2DFallbackRenderer {
     const scale = Math.max(28, Math.min(54, w / 24));
 
     const targetCamX =
-      this.layout.id === 'chaining_moves' ? telemetry.position.x + 2.5 : telemetry.position.x * 0.35;
+      this.layout.id === 'chaining_moves' || this.layout.id === 'generated_course'
+        ? telemetry.position.x + 2.8
+        : telemetry.position.x * 0.35;
     const targetCamY = Math.max(1.8, telemetry.position.y * 0.4 + 1.4);
     this.camX += (targetCamX - this.camX) * Math.min(1, dt * 6);
     this.camY += (targetCamY - this.camY) * Math.min(1, dt * 6);
@@ -173,16 +175,37 @@ export class Canvas2DFallbackRenderer {
         ctx.setLineDash([]);
         continue;
       }
-      ctx.fillStyle = b.kind === 'rail' ? (b.accent ? '#d95d24' : '#2b323e') : b.accent ? '#f4ede7' : '#ffffff';
+      if (b.kind === 'goal') {
+        ctx.fillStyle = '#d95d24';
+      } else if (b.kind === 'belt') {
+        ctx.fillStyle = '#262d38';
+      } else if (b.kind === 'bridge') {
+        ctx.fillStyle = '#e6eaf0';
+      } else {
+        ctx.fillStyle =
+          b.kind === 'rail'
+            ? b.accent
+              ? '#d95d24'
+              : '#2b323e'
+            : b.accent
+              ? '#f4ede7'
+              : '#ffffff';
+      }
       ctx.fillRect(x0, y0, bw, bh);
-      if (this.showEdges) {
+      if (b.kind === 'belt') {
+        ctx.fillStyle = '#e87b3e';
+        for (let sxOff = 6; sxOff < bw - 6; sxOff += 18) {
+          ctx.fillRect(x0 + sxOff, y0, 6, 3);
+        }
+      }
+      if (this.showEdges && b.kind !== 'goal') {
         ctx.strokeStyle = '#1f252e';
         ctx.lineWidth = 1.25;
         ctx.strokeRect(x0, y0, bw, bh);
       }
     }
 
-    // Lift
+    // Lifts (primary + extras)
     if (this.layout.lift && telemetry.activeLiftPos) {
       const l = this.layout.lift;
       const lp = telemetry.activeLiftPos;
@@ -194,6 +217,20 @@ export class Canvas2DFallbackRenderer {
       ctx.fillRect(x0, y0, l.w * scale, 4);
       ctx.strokeStyle = '#1f252e';
       ctx.strokeRect(x0, y0, l.w * scale, l.h * scale);
+    }
+    if (this.layout.extraLifts && telemetry.extraLiftPositions) {
+      for (const lp of telemetry.extraLiftPositions) {
+        const def = this.layout.extraLifts.find((d) => d.id === lp.id);
+        if (!def) continue;
+        const x0 = sx(lp.pos.x - def.w * 0.5);
+        const y0 = sy(lp.pos.y + def.h * 0.5);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(x0, y0, def.w * scale, def.h * scale);
+        ctx.fillStyle = '#d95d24';
+        ctx.fillRect(x0, y0, def.w * scale, 4);
+        ctx.strokeStyle = '#1f252e';
+        ctx.strokeRect(x0, y0, def.w * scale, def.h * scale);
+      }
     }
 
     // Target orb
@@ -208,7 +245,15 @@ export class Canvas2DFallbackRenderer {
       ctx.stroke();
     }
 
-    // Swing rope
+    // Swing anchor hubs (extra anchors + active/nearest rope)
+    if (this.layout.extraSwings) {
+      for (const sw of this.layout.extraSwings) {
+        ctx.beginPath();
+        ctx.arc(sx(sw.x), sy(sw.y), 5, 0, Math.PI * 2);
+        ctx.fillStyle = '#14171c';
+        ctx.fill();
+      }
+    }
     if (telemetry.swingAnchor) {
       const a = telemetry.swingAnchor;
       const endX = telemetry.swingActive ? telemetry.position.x : a.x - 1.5;

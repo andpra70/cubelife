@@ -10,12 +10,18 @@ import {
   Grid,
   Cpu,
   Camera,
+  Sparkles,
+  Shuffle,
+  Square,
+  BrainCircuit,
 } from 'lucide-react';
 import { MECHANICS, MECHANIC_CATEGORIES } from '../data/mechanics';
+import { CourseLengthPreset } from '../physics/levelGenerator';
 import {
   CameraMode,
   MechanicCategory,
   MechanicId,
+  MLTrainingStats,
   PhysicsParams,
   RaytracerBackend,
   RendererMode,
@@ -41,6 +47,15 @@ interface ControlDockProps {
   onResetParams: () => void;
   collapsed: boolean;
   onToggleCollapsed: () => void;
+  coursePreset: CourseLengthPreset;
+  onChangeCoursePreset: (preset: CourseLengthPreset) => void;
+  onGenerateCourse: (preset?: CourseLengthPreset) => void;
+  mlStats: MLTrainingStats;
+  onStartTraining: () => void;
+  onStopTraining: () => void;
+  aiActive: boolean;
+  onToggleAI: () => void;
+  courseSeed: number | null;
 }
 
 export function ControlDock({
@@ -63,23 +78,39 @@ export function ControlDock({
   onResetParams,
   collapsed,
   onToggleCollapsed,
+  coursePreset,
+  onChangeCoursePreset,
+  onGenerateCourse,
+  mlStats,
+  onStartTraining,
+  onStopTraining,
+  aiActive,
+  onToggleAI,
+  courseSeed,
 }: ControlDockProps) {
-  const [selectedCat, setSelectedCat] = useState<MechanicCategory>('combo');
+  const [selectedCat, setSelectedCat] = useState<MechanicCategory | 'generator'>('combo');
   const [showTuning, setShowTuning] = useState(false);
 
+  const baseMechanics = MECHANICS.filter((m) => m.id !== 'generated_course');
   const currentMeta = MECHANICS.find((m) => m.id === activeMechanic);
+
   useEffect(() => {
-    if (currentMeta) {
+    if (activeMechanic === 'generated_course') {
+      setSelectedCat('generator');
+    } else if (currentMeta) {
       setSelectedCat(currentMeta.category);
     }
-  }, [currentMeta?.id, currentMeta?.category]);
+  }, [activeMechanic, currentMeta?.category]);
 
-  const effectiveCat =
-    selectedCat && MECHANICS.some((m) => m.category === selectedCat)
+  const isGeneratorTab = selectedCat === 'generator';
+  const effectiveCat: MechanicCategory =
+    selectedCat !== 'generator' && baseMechanics.some((m) => m.category === selectedCat)
       ? selectedCat
-      : currentMeta?.category ?? 'combo';
+      : currentMeta && currentMeta.id !== 'generated_course'
+        ? currentMeta.category
+        : 'combo';
 
-  const visibleMechanics = MECHANICS.filter((m) => m.category === effectiveCat);
+  const visibleMechanics = baseMechanics.filter((m) => m.category === effectiveCat);
 
   const cycleCamera = () => {
     const order: CameraMode[] = ['follow', 'side', 'orbit'];
@@ -278,19 +309,19 @@ export function ControlDock({
 
       {/* Main unified bottom dock container */}
       <div className="w-full rounded-xl border border-[#d1d6de] bg-[#fffffff0] px-3 py-2.5 shadow-[0_12px_36px_rgba(20,23,28,0.1)]">
-        {/* Row 1: Category tabs + mechanic buttons */}
+        {/* Row 1: Category tabs + Generatore AI tab + mechanic buttons / ML panel */}
         <div className="flex flex-col gap-2 border-b border-[#e5e8ee] pb-2.5">
           <div className="flex items-center justify-between gap-2 overflow-x-auto thin-scroll">
             <div className="flex items-center gap-1 shrink-0">
               {MECHANIC_CATEGORIES.map((cat) => {
-                const isActive = cat.id === effectiveCat;
+                const isActive = !isGeneratorTab && cat.id === effectiveCat;
                 return (
                   <button
                     key={cat.id}
                     onClick={() => {
                       setSelectedCat(cat.id);
-                      const first = MECHANICS.find((m) => m.category === cat.id);
-                      if (first && currentMeta?.category !== cat.id) {
+                      const first = baseMechanics.find((m) => m.category === cat.id);
+                      if (first && (activeMechanic === 'generated_course' || currentMeta?.category !== cat.id)) {
                         onSelectMechanic(first.id);
                       }
                     }}
@@ -304,35 +335,177 @@ export function ControlDock({
                   </button>
                 );
               })}
+
+              <button
+                onClick={() => {
+                  setSelectedCat('generator');
+                  if (activeMechanic !== 'generated_course') {
+                    onGenerateCourse(coursePreset);
+                  }
+                }}
+                className={`flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                  isGeneratorTab
+                    ? 'bg-[#d95d24] text-white'
+                    : 'text-[#9e3e12] bg-[#fdf3ee] hover:bg-[#f9e4d8]'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Generatore AI</span>
+              </button>
             </div>
             <span className="hidden sm:inline text-[11px] font-mono tabular-nums text-[#677181] whitespace-nowrap shrink-0">
-              {currentMeta
-                ? `${String(currentMeta.index).padStart(2, '0')} / ${MECHANICS.length}`
-                : ''}
+              {isGeneratorTab
+                ? `Seed #${courseSeed ?? '----'}`
+                : currentMeta
+                  ? `${String(currentMeta.index).padStart(2, '0')} / ${baseMechanics.length}`
+                  : ''}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto thin-scroll pb-0.5">
-            {visibleMechanics.map((m) => {
-              const active = m.id === activeMechanic;
-              return (
+          {!isGeneratorTab ? (
+            <div className="flex items-center gap-1.5 overflow-x-auto thin-scroll pb-0.5">
+              {visibleMechanics.map((m) => {
+                const active = m.id === activeMechanic;
+                return (
+                  <button
+                    key={m.id}
+                    onClick={() => onSelectMechanic(m.id)}
+                    className={`whitespace-nowrap shrink-0 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#d95d24] bg-[#fdf3ee] text-[#9e3e12]'
+                        : 'border-[#dfe3ea] bg-white text-[#2f3642] hover:border-[#b7bec9] hover:bg-[#f7f8fa]'
+                    }`}
+                  >
+                    <span className="font-mono text-[10px] mr-1 opacity-65 tabular-nums">
+                      {String(m.index).padStart(2, '0')}
+                    </span>
+                    {m.title}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5 text-xs">
+              {/* Left actions: length selector + generate + train + run */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-center rounded-md border border-[#d6dbe3] bg-[#f4f6f9] p-0.5">
+                  {(['medium', 'long', 'epic'] as CourseLengthPreset[]).map((p) => (
+                    <button
+                      key={p}
+                      onClick={() => {
+                        onChangeCoursePreset(p);
+                      }}
+                      className={`whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                        coursePreset === p
+                          ? 'bg-white text-[#14171c] shadow-xs'
+                          : 'text-[#5b6472] hover:text-[#14171c]'
+                      }`}
+                    >
+                      {p === 'medium' ? 'Medio' : p === 'long' ? 'Lungo' : 'Epico'}
+                    </button>
+                  ))}
+                </div>
+
                 <button
-                  key={m.id}
-                  onClick={() => onSelectMechanic(m.id)}
-                  className={`whitespace-nowrap shrink-0 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'border-[#d95d24] bg-[#fdf3ee] text-[#9e3e12]'
-                      : 'border-[#dfe3ea] bg-white text-[#2f3642] hover:border-[#b7bec9] hover:bg-[#f7f8fa]'
+                  onClick={() => onGenerateCourse(coursePreset)}
+                  className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#14171c] bg-[#14171c] px-2.5 py-1.5 font-medium text-white hover:bg-[#2a303a] transition-colors cursor-pointer"
+                >
+                  <Shuffle className="h-3.5 w-3.5" />
+                  <span>Genera percorso</span>
+                </button>
+
+                {mlStats.isTraining ? (
+                  <button
+                    onClick={onStopTraining}
+                    className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#b43c1e] bg-[#fdf3ee] px-2.5 py-1.5 font-medium text-[#9e3e12] hover:bg-[#f8dfd3] transition-colors cursor-pointer"
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                    <span>Ferma</span>
+                  </button>
+                ) : (
+                  <button
+                    onClick={onStartTraining}
+                    className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#d95d24] bg-[#fdf3ee] px-2.5 py-1.5 font-medium text-[#9e3e12] hover:bg-[#f8e2d6] transition-colors cursor-pointer"
+                  >
+                    <BrainCircuit className="h-3.5 w-3.5" />
+                    <span>Auto-addestra AI</span>
+                  </button>
+                )}
+
+                <button
+                  onClick={onToggleAI}
+                  disabled={!mlStats.policyReady && !mlStats.isTraining}
+                  className={`flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1.5 font-medium transition-colors ${
+                    aiActive
+                      ? 'border-[#1e8e5a] bg-[#eaf7f0] text-[#14653f] cursor-pointer'
+                      : mlStats.policyReady
+                        ? 'border-[#d6dbe3] bg-white text-[#2f3642] hover:bg-[#f4f6f9] cursor-pointer'
+                        : 'border-[#e2e6ec] bg-[#f7f8fa] text-[#9aa3b2] cursor-not-allowed'
                   }`}
                 >
-                  <span className="font-mono text-[10px] mr-1 opacity-65 tabular-nums">
-                    {String(m.index).padStart(2, '0')}
-                  </span>
-                  {m.title}
+                  <Play className="h-3 w-3" />
+                  <span>{aiActive ? 'AI attiva' : 'Esegui AI'}</span>
                 </button>
-              );
-            })}
-          </div>
+              </div>
+
+              {/* Right quiet ML telemetry + inline SVG learning curve */}
+              <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums text-[#3f4756]">
+                <span>
+                  Gen {mlStats.generation}/{mlStats.maxGenerations}
+                </span>
+                <span className="text-[#a6aebc]" aria-hidden="true">·</span>
+                <span>
+                  {mlStats.backend === 'webgpu' ? 'WebGPU WGSL' : 'CPU Float32'}
+                </span>
+                <span className="text-[#a6aebc]" aria-hidden="true">·</span>
+                <span className={mlStats.solved ? 'text-[#14653f] font-semibold' : ''}>
+                  {mlStats.bestProgressPct}%{mlStats.solved ? ' OK' : ''}
+                </span>
+                <span className="hidden md:inline text-[#a6aebc]" aria-hidden="true">·</span>
+                <span className="hidden md:inline">
+                  Err {mlStats.bestFalls}
+                </span>
+                <span className="hidden lg:inline text-[#a6aebc]" aria-hidden="true">·</span>
+                <span className="hidden lg:inline">
+                  Fit {mlStats.bestFitness}
+                </span>
+
+                {/* Compact inline SVG fitness sparkline */}
+                <svg
+                  width="76"
+                  height="22"
+                  viewBox="0 0 76 22"
+                  className="hidden sm:block shrink-0"
+                  aria-label="Curva di apprendimento fitness"
+                >
+                  <line x1="0" y1="20" x2="76" y2="20" stroke="#d9dde5" strokeWidth="1" />
+                  {mlStats.fitnessHistory.length > 1 && (() => {
+                    const hist = mlStats.fitnessHistory;
+                    const minV = Math.min(...hist);
+                    const maxV = Math.max(...hist);
+                    const span = Math.max(10, maxV - minV);
+                    const pts = hist
+                      .map((v, i) => {
+                        const px = (i / (hist.length - 1)) * 74 + 1;
+                        const py = 19 - ((v - minV) / span) * 16;
+                        return `${px.toFixed(1)},${py.toFixed(1)}`;
+                      })
+                      .join(' ');
+                    return (
+                      <polyline
+                        fill="none"
+                        stroke={mlStats.solved ? '#1e8e5a' : '#d95d24'}
+                        strokeWidth="1.6"
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                        points={pts}
+                      />
+                    );
+                  })()}
+                </svg>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Row 2: Transport, Renderer switch, Visual helpers, Tuning */}

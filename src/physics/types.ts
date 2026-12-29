@@ -27,7 +27,8 @@ export type MechanicId =
   | 'carve_turn'
   | 'wall_run'
   | 'rail_transfer'
-  | 'chaining_moves';
+  | 'chaining_moves'
+  | 'generated_course';
 
 export type MechanicCategory =
   | 'locomotion'
@@ -114,11 +115,42 @@ export interface BoxPropDef {
     | 'rail'
     | 'lift'
     | 'ramp_block'
-    | 'curb';
+    | 'curb'
+    | 'belt'
+    | 'bridge'
+    | 'goal';
   /** If true, raytracer highlights this object as an accent/interactive piece */
   accent?: boolean;
   /** Optional ghost/coyote extension (not solid in physics, visual only) */
   isGhost?: boolean;
+  /** Conveyor belt horizontal speed (+X push) */
+  beltSpeed?: number;
+}
+
+export type SegmentType =
+  | 'floor'
+  | 'ramp'
+  | 'gap'
+  | 'overhang'
+  | 'vault'
+  | 'wall_run'
+  | 'rail'
+  | 'lift'
+  | 'swing'
+  | 'belt'
+  | 'bridge'
+  | 'carve'
+  | 'goal';
+
+export interface GeneratedSegmentHint {
+  type: SegmentType;
+  xStart: number;
+  xEnd: number;
+  y: number;
+  z: number;
+  recommendedJump?: boolean;
+  recommendedSlide?: boolean;
+  recommendedSwing?: boolean;
 }
 
 export interface SlopeCurveDef {
@@ -183,8 +215,13 @@ export interface CourseLayout {
   slopeCurve?: SlopeCurveDef;
   curveTrack?: CurveTrackDef;
   swingAnchor?: SwingAnchorDef;
+  extraSwings?: SwingAnchorDef[];
   targetOrb?: TargetOrbDef;
   lift?: LiftDef;
+  extraLifts?: LiftDef[];
+  segments?: GeneratedSegmentHint[];
+  goalX?: number;
+  seed?: number;
   hasFloorGrid: boolean;
   floorY: number;
   showTargetRing?: boolean;
@@ -193,6 +230,21 @@ export interface CourseLayout {
     offset: [number, number, number];
     target: [number, number, number];
   };
+}
+
+export interface MLTrainingStats {
+  generation: number;
+  maxGenerations: number;
+  isTraining: boolean;
+  backend: 'webgpu' | 'cpu-float32';
+  bestFitness: number;
+  avgFitness: number;
+  bestProgressPct: number;
+  bestFalls: number;
+  solved: boolean;
+  fitnessHistory: number[];
+  populationSize: number;
+  policyReady: boolean;
 }
 
 export interface DustBurst {
@@ -247,6 +299,8 @@ export interface CharacterTelemetry {
   targetPos: Vec3 | null;
   activeLiftPos: Vec3 | null;
   activeLiftVelY: number;
+  extraLiftPositions?: { id: string; pos: Vec3; velY: number }[];
+  reachedGoal?: boolean;
   demoPhase: string;
   physicsBackend: 'rapier3d';
   frameEvent: string | null;

@@ -19,6 +19,8 @@ export interface SurfaceSample {
   y: number;
   normal: Vec3;
   tag: string;
+  beltSpeed?: number;
+  liftVelY?: number;
 }
 
 /**
@@ -85,6 +87,13 @@ export class RapierPhysicsWorld {
   public liftBody: RAPIER.RigidBody | null = null;
   public liftVelocityY = 0;
   public liftPos: Vec3 | null = null;
+  public extraLiftStates: {
+    def: { id: string; x: number; yStart: number; yEnd: number; z: number; w: number; h: number; d: number; speed: number };
+    body: RAPIER.RigidBody;
+    pos: Vec3;
+    velY: number;
+    phase: number;
+  }[] = [];
   public layout: CourseLayout;
 
   private colliderTags = new Map<number, string>();
@@ -118,6 +127,7 @@ export class RapierPhysicsWorld {
     this.liftBody = null;
     this.liftPos = null;
     this.liftVelocityY = 0;
+    this.extraLiftStates = [];
     this.liftPhase = 0;
     this.layout = layout;
     this.world = new RAPIER.World({ x: 0, y: -24, z: 0 });
@@ -136,9 +146,9 @@ export class RapierPhysicsWorld {
     );
     this.colliderTags.set(floorCol.handle, 'floor');
 
-    // Static box colliders
+    // Static box colliders (skip ghost extensions and finish goal trigger arches)
     for (const box of layout.boxes) {
-      if (box.isGhost) continue;
+      if (box.isGhost || box.kind === 'goal') continue;
       const body = this.world.createRigidBody(
         RAPIER.RigidBodyDesc.fixed().setTranslation(box.x, box.y, box.z)
       );
@@ -159,7 +169,7 @@ export class RapierPhysicsWorld {
       this.addSlopeCurveCollider(layout.slopeCurve);
     }
 
-    // Kinematic lift platform
+    // Primary kinematic lift platform
     if (layout.lift) {
       const l = layout.lift;
       const body = this.world.createRigidBody(
@@ -176,6 +186,31 @@ export class RapierPhysicsWorld {
       this.liftBody = body;
       this.liftPos = { x: l.x, y: l.yStart, z: l.z };
       this.colliderTags.set(col.handle, `lift:${l.id}`);
+    }
+
+    // Additional kinematic lifts for long generated courses
+    if (layout.extraLifts) {
+      for (const l of layout.extraLifts) {
+        const body = this.world.createRigidBody(
+          RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
+            l.x,
+            l.yStart,
+            l.z
+          )
+        );
+        const col = this.world.createCollider(
+          RAPIER.ColliderDesc.cuboid(l.w * 0.5, l.h * 0.5, l.d * 0.5),
+          body
+        );
+        this.extraLiftStates.push({
+          def: l,
+          body,
+          pos: { x: l.x, y: l.yStart, z: l.z },
+          velY: 0,
+          phase: 0,
+        });
+        this.colliderTags.set(col.handle, `lift:${l.id}`);
+      }
     }
   }
 
@@ -251,16 +286,31 @@ export class RapierPhysicsWorld {
   }
 
   public stepLift(dt: number): void {
-    if (!this.layout.lift || !this.liftBody) return;
-    const l = this.layout.lift;
-    this.liftPhase += dt * l.speed * 1.45;
-    const prevY = this.liftPos ? this.liftPos.y : l.yStart;
-    const s = 0.5 - 0.5 * Math.cos(this.liftPhase);
-    const nextY = l.yStart + (l.yEnd - l.yStart) * s;
-    this.liftVelocityY = dt > 0.0001 ? (nextY - prevY) / dt : 0;
-    this.liftPos = { x: l.x, y: nextY, z: l.z };
-    this.liftBody.setNextKinematicTranslation({ x: l.x, y: nextY, z: l.z });
-    this.world.step();
+    let anyMoved = false;
+    if (this.layout.lift && this.liftBody) {
+      const l = this.layout.lift;
+      this.liftPhase += dt * l.speed * 1.45;
+      const prevY = this.liftPos ? this.liftPos.y : l.yStart;
+      const s = 0.5 - 0.5 * Math.cos(this.liftPhase);
+      const nextY = l.yStart + (l.yEnd - l.yStart) * s;
+      this.liftVelocityY = dt > 0.0001 ? (nextY - prevY) / dt : 0;
+      this.liftPos = { x: l.x, y: nextY, z: l.z };
+      this.liftBody.setNextKinematicTranslation({ x: l.x, y: nextY, z: l.z });
+      anyMoved = true;
+    }
+    for (const st of this.extraLiftStates) {
+      st.phase += dt * st.def.speed * 1.45;
+      const prevY = st.pos.y;
+      const s = 0.5 - 0.5 * Math.cos(st.phase);
+      const nextY = st.def.yStart + (st.def.yEnd - st.def.yStart) * s;
+      st.velY = dt > 0.0001 ? (nextY - prevY) / dt : 0;
+      st.pos = { x: st.def.x, y: nextY, z: st.def.z };
+      st.body.setNextKinematicTranslation(st.pos);
+      anyMoved = true;
+    }
+    if (anyMoved) {
+      this.world.step();
+    }
   }
 
   /**
@@ -280,9 +330,9 @@ export class RapierPhysicsWorld {
     };
     const tolerance = 0.58; // allow snapping up onto gentle slopes & ramps smoothly
 
-    // 1. Check static walkable boxes (platforms, curbs, rails, pillars if above)
+    // 1. Check static walkable boxes (platforms, curbs, rails, belts, bridges, pillars if above)
     for (const box of this.layout.boxes) {
-      if (box.isGhost || box.kind === 'overhang' || box.kind === 'wall') continue;
+      if (box.isGhost || box.kind === 'overhang' || box.kind === 'wall' || box.kind === 'goal') continue;
       if (
         x + halfW > box.x - box.w * 0.5 &&
         x - halfW < box.x + box.w * 0.5 &&
@@ -295,12 +345,13 @@ export class RapierPhysicsWorld {
             y: topY,
             normal: { x: 0, y: 1, z: 0 },
             tag: `${box.kind}:${box.id}`,
+            beltSpeed: box.kind === 'belt' ? box.beltSpeed ?? 5.5 : 0,
           };
         }
       }
     }
 
-    // 2. Check moving kinematic lift
+    // 2. Check moving kinematic lift(s)
     if (this.layout.lift && this.liftPos) {
       const l = this.layout.lift;
       const lp = this.liftPos;
@@ -316,6 +367,27 @@ export class RapierPhysicsWorld {
             y: topY,
             normal: { x: 0, y: 1, z: 0 },
             tag: `lift:${l.id}`,
+            liftVelY: this.liftVelocityY,
+          };
+        }
+      }
+    }
+    for (const st of this.extraLiftStates) {
+      const l = st.def;
+      const lp = st.pos;
+      if (
+        x + halfW > lp.x - l.w * 0.5 &&
+        x - halfW < lp.x + l.w * 0.5 &&
+        z + halfW > lp.z - l.d * 0.5 &&
+        z - halfW < lp.z + l.d * 0.5
+      ) {
+        const topY = lp.y + l.h * 0.5;
+        if (topY <= footY + tolerance + 0.25 && topY >= best.y) {
+          best = {
+            y: topY,
+            normal: { x: 0, y: 1, z: 0 },
+            tag: `lift:${l.id}`,
+            liftVelY: st.velY,
           };
         }
       }

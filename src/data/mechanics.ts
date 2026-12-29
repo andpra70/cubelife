@@ -431,6 +431,24 @@ export const MECHANICS: MechanicMeta[] = [
     defaultSpeed: 10.6,
     highlights: ['Rampa → Dive → Slide', 'Vault → Rail transfer', 'Momentum unificato'],
   },
+  {
+    id: 'generated_course',
+    index: 24,
+    title: 'Generated course',
+    titleIt: 'Percorso procedurale AI',
+    category: 'combo',
+    summary:
+      'Percorso lungo e articolato generato proceduralmente con nastri trasportatori, mattoni da vault, ponti, ascensori, wall run, rail transfer, corde e traguardo finale.',
+    gameFeel:
+      'Un banco di prova completo dove un modello neurale locale WebGPU (con fallback CPU Float32) si auto-addestra con evoluzione neuro-politica per risolverlo senza errori.',
+    implementation:
+      'Rete MLP(12→20→4) valutata in parallelo via WGSL compute shader (o Float32Array CPU) con strategia evolutiva elitaria/CEM su rollout fisici headless.',
+    keyHint: 'Usa il tab Generatore AI oppure gioca con WASD / Spazio / Shift / E',
+    cameraOffset: [0, 4.8, 16.2],
+    cameraTarget: [2.0, 2.0, 0],
+    defaultSpeed: 10.6,
+    highlights: ['Generazione procedurale', 'Auto-addestramento ML', 'Compute shader WebGPU'],
+  },
 ];
 
 export const MECHANIC_BY_ID: Record<MechanicId, MechanicMeta> = MECHANICS.reduce(

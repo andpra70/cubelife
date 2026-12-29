@@ -1,4 +1,5 @@
 import { RapierPhysicsWorld } from './rapierWorld';
+import { senseUpcomingSegment } from './levelGenerator';
 import {
   CharacterTelemetry,
   CourseLayout,
@@ -7,6 +8,7 @@ import {
   MoveState,
   PhysicsParams,
   RayVizLine,
+  SwingAnchorDef,
   TrajectoryBranch,
   Vec3,
 } from './types';
@@ -94,6 +96,8 @@ export class MovementController {
   public state: MoveState = 'idle';
   public grounded = true;
   public onLift = false;
+  private onLiftVelY = 0;
+  private activeSwingAnchor: SwingAnchorDef | null = null;
   public jumpChain = 0;
   public holdCharge = 0;
   public coyoteTimer = 0;
@@ -166,6 +170,8 @@ export class MovementController {
     this.state = 'idle';
     this.grounded = true;
     this.onLift = false;
+    this.onLiftVelY = 0;
+    this.activeSwingAnchor = null;
     this.jumpChain = 0;
     this.holdCharge = 0;
     this.coyoteTimer = 0;
@@ -227,23 +233,55 @@ export class MovementController {
     if (soundEvent) this.frameEvent = soundEvent;
   }
 
+  private getAllSwingAnchors(): SwingAnchorDef[] {
+    const list: SwingAnchorDef[] = [];
+    if (this.layout.swingAnchor) list.push(this.layout.swingAnchor);
+    if (this.layout.extraSwings) {
+      for (const s of this.layout.extraSwings) list.push(s);
+    }
+    return list;
+  }
+
+  private getNearestSwingAnchor(): SwingAnchorDef | null {
+    if (this.activeSwingAnchor) return this.activeSwingAnchor;
+    const all = this.getAllSwingAnchors();
+    if (all.length === 0) return null;
+    let best: SwingAnchorDef = all[0];
+    let bestDist = Infinity;
+    for (const a of all) {
+      const dx = a.x - this.pos.x;
+      // Favor upcoming swings slightly ahead
+      const score = Math.abs(dx) + (dx < -2.2 ? 12 : 0);
+      if (score < bestDist) {
+        bestDist = score;
+        best = a;
+      }
+    }
+    return best;
+  }
+
   public step(
     dt: number,
     physics: RapierPhysicsWorld,
     params: PhysicsParams,
     manualInput: InputState,
     autoDemo: boolean,
-    collectVectors = true
+    collectVectors = true,
+    externalInput?: InputState | null
   ): CharacterTelemetry {
     const safeDt = Math.min(dt, 0.033);
     this.frameEvent = null;
     this.rayLines.length = 0;
     this.branches.length = 0;
 
-    // Step kinematic lift
+    // Step kinematic lift(s)
     physics.stepLift(safeDt);
 
-    const input = autoDemo ? this.computeDemoInput(safeDt, physics) : manualInput;
+    const input = externalInput
+      ? externalInput
+      : autoDemo
+        ? this.computeDemoInput(safeDt, physics)
+        : manualInput;
     this.analogMag = input.analogMag;
     this.facingLocked =
       input.lockFacing || (this.mechanicId === 'independent_facing' && autoDemo);
@@ -259,7 +297,8 @@ export class MovementController {
     // Build Motion Matching dotted trajectory arcs when relevant
     if (
       this.mechanicId === 'motion_matching' ||
-      this.mechanicId === 'chaining_moves'
+      this.mechanicId === 'chaining_moves' ||
+      this.mechanicId === 'generated_course'
     ) {
       this.updateMotionMatchingBranches(input);
     }
@@ -339,7 +378,10 @@ export class MovementController {
       coyoteTimer: Math.max(this.coyoteTimer, this.railCoyoteTimer),
       wallNormal: this.wallNormal ? { ...this.wallNormal } : null,
       swingActive: this.swingActive,
-      swingAnchor: this.layout.swingAnchor ? { ...this.layout.swingAnchor } : null,
+      swingAnchor: (() => {
+        const a = this.getNearestSwingAnchor();
+        return a ? { x: a.x, y: a.y, z: a.z } : null;
+      })(),
       railActive: this.railActive,
       facingLocked: this.facingLocked,
       analogMag: this.analogMag,
@@ -347,7 +389,13 @@ export class MovementController {
       branches: this.branches,
       targetPos: this.layout.targetOrb ? { ...this.layout.targetOrb } : null,
       activeLiftPos: physics.liftPos ? { ...physics.liftPos } : null,
-      activeLiftVelY: physics.liftVelocityY,
+      activeLiftVelY: this.onLift ? this.onLiftVelY : physics.liftVelocityY,
+      extraLiftPositions: physics.extraLiftStates.map((s) => ({
+        id: s.def.id,
+        pos: { ...s.pos },
+        velY: s.velY,
+      })),
+      reachedGoal: Boolean(this.layout.goalX && this.pos.x >= this.layout.goalX),
       demoPhase: this.demoPhase,
       physicsBackend: 'rapier3d',
       frameEvent: this.frameEvent,
@@ -510,8 +558,8 @@ export class MovementController {
     }
 
     // 2. Active Pendulum Swing
-    if (this.swingActive && this.layout.swingAnchor) {
-      const a = this.layout.swingAnchor;
+    if (this.swingActive && this.activeSwingAnchor) {
+      const a = this.activeSwingAnchor;
       const L = a.ropeLength;
       this.swingAngularVel += (-(params.gravity * 0.9) / L) * Math.sin(this.swingAngle) * dt;
       if (Math.abs(input.moveX) > 0.1) this.swingAngularVel += input.moveX * 1.5 * dt;
@@ -543,11 +591,17 @@ export class MovementController {
         });
       }
 
-      if (input.jumpPressed || (autoDemo && this.mechanicId === 'swing_release' && this.swingAngle > 0.42)) {
+      if (
+        input.jumpPressed ||
+        (autoDemo &&
+          (this.mechanicId === 'swing_release' || this.mechanicId === 'generated_course') &&
+          this.swingAngle > 0.4)
+      ) {
         this.swingActive = false;
+        this.activeSwingAnchor = null;
         this.swingCooldown = 0.55;
-        this.vel.x = Math.max(vx * 1.15, 6.2);
-        this.vel.y = Math.max(vy * 1.25 + 3.4, 6.4);
+        this.vel.x = Math.max(vx * 1.18, 7.6);
+        this.vel.y = Math.max(vy * 1.25 + 3.6, 6.8);
         this.state = 'jump';
         this.triggerEvent('Rilascio tangente da pendolo', 'jump');
         this.emitDust(this.pos.x, this.pos.y, this.pos.z, 4, 0.24, vx * 0.2, 0.7, 0);
@@ -555,22 +609,25 @@ export class MovementController {
       return;
     }
 
-    // 3. Check Pendulum Swing attach
-    if (this.layout.swingAnchor && this.swingCooldown <= 0 && !this.grounded) {
-      const a = this.layout.swingAnchor;
-      const dist = Math.hypot(this.pos.x - a.x, this.pos.y - a.y);
-      const wantAttach =
-        input.swingPressed ||
-        input.swingHeld ||
-        (autoDemo && Math.abs(this.pos.x - a.x) < 3.6 && this.pos.y < a.y - 1.0 && this.vel.x > 1.2);
-      if (wantAttach && dist < a.ropeLength + 1.6) {
-        this.swingActive = true;
-        this.swingAngle = Math.atan2(this.pos.x - a.x, a.y - this.pos.y);
-        const tanSpd = this.vel.x * Math.cos(this.swingAngle) + this.vel.y * Math.sin(this.swingAngle);
-        this.swingAngularVel = clamp(tanSpd / a.ropeLength, 1.45, 3.2);
-        this.triggerEvent('Aggancio pendolo', 'swing');
-        this.emitDust(this.pos.x, this.pos.y, this.pos.z, 3, 0.2);
-        return;
+    // 3. Check Pendulum Swing attach (all anchors in course)
+    const allSwings = this.getAllSwingAnchors();
+    if (allSwings.length > 0 && this.swingCooldown <= 0 && !this.grounded) {
+      for (const a of allSwings) {
+        const dist = Math.hypot(this.pos.x - a.x, this.pos.y - a.y);
+        const wantAttach =
+          input.swingPressed ||
+          input.swingHeld ||
+          (autoDemo && Math.abs(this.pos.x - a.x) < 3.6 && this.pos.y < a.y - 0.8 && this.vel.x > 1.0);
+        if (wantAttach && dist < a.ropeLength + 1.85) {
+          this.swingActive = true;
+          this.activeSwingAnchor = a;
+          this.swingAngle = Math.atan2(this.pos.x - a.x, a.y - this.pos.y);
+          const tanSpd = this.vel.x * Math.cos(this.swingAngle) + this.vel.y * Math.sin(this.swingAngle);
+          this.swingAngularVel = clamp(tanSpd / a.ropeLength, 1.55, 3.2);
+          this.triggerEvent('Aggancio pendolo', 'swing');
+          this.emitDust(this.pos.x, this.pos.y, this.pos.z, 3, 0.2);
+          return;
+        }
       }
     }
 
@@ -741,9 +798,9 @@ export class MovementController {
           this.state = 'jump';
         }
 
-        if (this.onLift && physics.liftVelocityY > 0.2) {
-          jumpVy += physics.liftVelocityY * 0.92;
-          this.triggerEvent(`Lift momentum (+${physics.liftVelocityY.toFixed(1)} m/s)`, 'jump');
+        if (this.onLift && this.onLiftVelY > 0.2) {
+          jumpVy += this.onLiftVelY * 0.92;
+          this.triggerEvent(`Lift momentum (+${this.onLiftVelY.toFixed(1)} m/s)`, 'jump');
         }
 
         this.vel.y = jumpVy;
@@ -901,7 +958,12 @@ export class MovementController {
       this.vel.y = 0;
       this.grounded = true;
       this.onLift = support.tag.startsWith('lift:');
+      this.onLiftVelY = support.liftVelY ?? 0;
       this.railActive = support.tag.startsWith('rail:');
+      if (support.beltSpeed && support.beltSpeed > 0.1) {
+        this.vel.x = Math.max(this.vel.x, desiredVx + support.beltSpeed * 0.65);
+        this.triggerEvent('Nastro trasportatore +boost');
+      }
       if (this.railActive) {
         this.railCoyoteTimer = params.railCoyoteTime;
       }
@@ -932,6 +994,7 @@ export class MovementController {
     } else {
       this.grounded = false;
       this.onLift = false;
+      this.onLiftVelY = 0;
       this.railActive = false;
       if (this.landChainWindow <= 0 && this.coyoteTimer <= 0 && this.vel.y < -1) {
         this.jumpChain = 0;
@@ -1444,6 +1507,72 @@ export class MovementController {
         } else {
           this.demoPhase = '7. Swing release → arrivo!';
           if (this.swingActive && this.swingAngle > 0.35) base.jumpPressed = true;
+        }
+        return base;
+      }
+
+      case 'generated_course': {
+        const seg = senseUpcomingSegment(this.layout, this.pos.x);
+        base.moveX = 1;
+        base.analogMag = 0.96;
+        if (seg) {
+          const dz = seg.z - this.pos.z;
+          if (Math.abs(dz) > 0.14) base.moveZ = clamp(dz * 1.4, -0.7, 0.7);
+          const distToStart = seg.xStart - this.pos.x;
+          if (seg.type === 'overhang' && distToStart < 2.4 && this.pos.x < seg.xEnd - 1.2) {
+            base.slideHeld = true;
+            if (this.grounded && this.slideTimer <= 0 && this.once(`gen_sl_${seg.xStart.toFixed(1)}`)) {
+              base.slidePressed = true;
+            }
+            this.demoPhase = 'Scivolata sotto architrave';
+          } else if (seg.type === 'swing') {
+            base.swingHeld = true;
+            if (this.grounded && distToStart < 0.8 && this.once(`gen_sw_${seg.xStart.toFixed(1)}`)) {
+              base.jumpPressed = true;
+            }
+            base.jumpHeld = !this.grounded && this.vel.y > 0;
+            this.demoPhase = 'Swing pendolare sul vuoto';
+          } else if (seg.type === 'bridge' || seg.type === 'wall_run' || seg.type === 'rail') {
+            if (
+              (this.grounded || this.railCoyoteTimer > 0) &&
+              distToStart > -0.6 &&
+              distToStart < 1.1 &&
+              this.once(`gen_j_${seg.type}_${seg.xStart.toFixed(1)}`)
+            ) {
+              base.jumpPressed = true;
+            }
+            if (!this.grounded) base.jumpHeld = true;
+            if (seg.type === 'wall_run') {
+              base.moveZ = -0.3;
+              this.demoPhase = 'Wall run su parete verticale';
+            } else {
+              this.demoPhase =
+                seg.type === 'rail'
+                  ? 'Rail transfer + coyote'
+                  : 'Salto su ponte sospeso';
+            }
+          } else if (seg.type === 'lift') {
+            if (this.onLift && this.onLiftVelY > 0.8 && this.once(`gen_lf_${seg.xStart.toFixed(1)}`)) {
+              base.jumpPressed = true;
+              base.jumpHeld = true;
+            }
+            this.demoPhase = 'Ascensore cinematico';
+          } else if (seg.type === 'belt') {
+            this.demoPhase = 'Accelerazione su nastro';
+          } else if (seg.type === 'vault') {
+            this.demoPhase = 'Vaulting su mattoni';
+          } else if (seg.type === 'ramp') {
+            this.demoPhase = 'Rampa di lancio';
+          } else if (seg.type === 'carve') {
+            this.demoPhase = 'Carve slalom laterale';
+          } else if (seg.type === 'goal') {
+            this.demoPhase = 'Traguardo raggiunto!';
+          } else {
+            this.demoPhase = 'Percorso procedurale attivo';
+          }
+        }
+        if (this.layout.goalX && this.pos.x > this.layout.goalX + 1.8) {
+          this.reset();
         }
         return base;
       }

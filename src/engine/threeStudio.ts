@@ -6,8 +6,10 @@ import {
   CharacterTelemetry,
   CourseLayout,
   CurveTrackDef,
+  LiftDef,
   RampDef,
   SlopeCurveDef,
+  SwingAnchorDef,
 } from '../physics/types';
 import { CharacterRig, createCharacterRig } from './characterModel';
 import { DustAndTrailsSystem } from './dustAndTrails';
@@ -42,8 +44,10 @@ export class ThreeStudioEngine {
   private courseGroup = new THREE.Group();
   private floorMesh: THREE.Mesh;
   private liftMesh: THREE.Group | null = null;
+  private extraLiftMeshes = new Map<string, THREE.Group>();
   private targetOrbMesh: THREE.Mesh | null = null;
   private anchorMesh: THREE.Group | null = null;
+  private extraAnchorMeshes: THREE.Group[] = [];
   private currentLayout: CourseLayout;
   private edgeObjects: THREE.LineSegments[] = [];
   private sharedEdgeMat: THREE.LineBasicMaterial;
@@ -95,7 +99,7 @@ export class ThreeStudioEngine {
     // 2. Daylight architectural studio scene
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xeceef1);
-    this.scene.fog = new THREE.Fog(0xeceef1, 30, 82);
+    this.scene.fog = new THREE.Fog(0xeceef1, 34, 108);
 
     // 3. Lightweight studio reflections
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -208,8 +212,10 @@ export class ThreeStudioEngine {
   private clearCourse(): void {
     this.edgeObjects = [];
     this.liftMesh = null;
+    this.extraLiftMeshes.clear();
     this.targetOrbMesh = null;
     this.anchorMesh = null;
+    this.extraAnchorMeshes = [];
     while (this.courseGroup.children.length > 0) {
       const obj = this.courseGroup.children.pop()!;
       obj.traverse((child) => {
@@ -250,6 +256,24 @@ export class ThreeStudioEngine {
           transparent: true,
           opacity: 0.22,
         });
+      } else if (box.kind === 'goal') {
+        mat = new THREE.MeshStandardMaterial({
+          color: 0xd95d24,
+          roughness: 0.34,
+          metalness: 0.35,
+        });
+      } else if (box.kind === 'belt') {
+        mat = new THREE.MeshStandardMaterial({
+          color: 0x262d38,
+          roughness: 0.58,
+          metalness: 0.38,
+        });
+      } else if (box.kind === 'bridge') {
+        mat = new THREE.MeshStandardMaterial({
+          color: 0xe6eaf0,
+          roughness: 0.72,
+          metalness: 0.14,
+        });
       } else if (box.kind === 'rail') {
         mat = new THREE.MeshStandardMaterial({
           color: box.accent ? 0xd95d24 : 0x2b323e,
@@ -287,7 +311,25 @@ export class ThreeStudioEngine {
       mesh.add(edges);
       this.edgeObjects.push(edges);
 
-      if (box.accent && !box.isGhost && box.kind !== 'rail') {
+      if (box.kind === 'belt') {
+        const stripeCount = Math.max(3, Math.floor(box.w / 1.4));
+        const stripeGeo = new THREE.BoxGeometry(0.18, 0.03, box.d * 0.74);
+        const stripeMat = new THREE.MeshBasicMaterial({ color: 0xe87b3e });
+        for (let i = 0; i < stripeCount; i++) {
+          const sx = -box.w * 0.42 + (i / Math.max(1, stripeCount - 1)) * (box.w * 0.84);
+          const sMesh = new THREE.Mesh(stripeGeo, stripeMat);
+          sMesh.position.set(sx, box.h / 2 + 0.015, 0);
+          mesh.add(sMesh);
+        }
+      } else if (box.kind === 'bridge') {
+        const trimGeo = new THREE.BoxGeometry(box.w, 0.08, 0.08);
+        const trimMat = new THREE.MeshBasicMaterial({ color: 0x3b424f });
+        for (const sz of [-box.d / 2 + 0.04, box.d / 2 - 0.04]) {
+          const trim = new THREE.Mesh(trimGeo, trimMat);
+          trim.position.set(0, box.h / 2 + 0.04, sz);
+          mesh.add(trim);
+        }
+      } else if (box.accent && !box.isGhost && box.kind !== 'rail' && box.kind !== 'goal') {
         const capGeo = new THREE.BoxGeometry(box.w + 0.02, 0.055, box.d + 0.02);
         const capMat = new THREE.MeshBasicMaterial({ color: 0xd95d24 });
         const cap = new THREE.Mesh(capGeo, capMat);
@@ -326,49 +368,13 @@ export class ThreeStudioEngine {
     }
 
     if (layout.lift) {
-      const l = layout.lift;
-      const guideH = l.yEnd + 1.2;
-      const guideGeo = new THREE.CylinderGeometry(0.075, 0.075, guideH, 8);
-      const guideMat = new THREE.MeshStandardMaterial({
-        color: 0x4b5361,
-        roughness: 0.32,
-        metalness: 0.8,
-      });
-      for (const sx of [-l.w / 2 + 0.25, l.w / 2 - 0.25]) {
-        const col = new THREE.Mesh(guideGeo, guideMat);
-        col.position.set(l.x + sx, guideH / 2, l.z - l.d / 2 - 0.14);
-        this.courseGroup.add(col);
+      this.liftMesh = this.buildLiftMesh(layout.lift);
+    }
+    if (layout.extraLifts) {
+      for (const el of layout.extraLifts) {
+        const grp = this.buildLiftMesh(el);
+        this.extraLiftMeshes.set(el.id, grp);
       }
-
-      const grp = new THREE.Group();
-      const platGeo = new THREE.BoxGeometry(l.w, l.h, l.d);
-      const platMat = new THREE.MeshStandardMaterial({
-        color: 0xfbfcfd,
-        roughness: 0.68,
-        metalness: 0.06,
-      });
-      const plat = new THREE.Mesh(platGeo, platMat);
-      plat.castShadow = true;
-      plat.receiveShadow = true;
-      grp.add(plat);
-
-      const stripeGeo = new THREE.BoxGeometry(l.w + 0.02, 0.08, l.d + 0.02);
-      const stripeMat = new THREE.MeshBasicMaterial({ color: 0xd95d24 });
-      const stripe = new THREE.Mesh(stripeGeo, stripeMat);
-      stripe.position.y = l.h / 2 - 0.03;
-      grp.add(stripe);
-
-      const edges = new THREE.LineSegments(
-        new THREE.EdgesGeometry(platGeo),
-        this.sharedEdgeMat
-      );
-      edges.visible = this.showEdges;
-      grp.add(edges);
-      this.edgeObjects.push(edges);
-
-      grp.position.set(l.x, l.yStart, l.z);
-      this.courseGroup.add(grp);
-      this.liftMesh = grp;
     }
 
     if (layout.targetOrb) {
@@ -407,35 +413,88 @@ export class ThreeStudioEngine {
     }
 
     if (layout.swingAnchor) {
-      const a = layout.swingAnchor;
-      const grp = new THREE.Group();
-      grp.position.set(a.x, a.y, a.z);
-
-      const hubGeo = new THREE.SphereGeometry(0.18, 12, 12);
-      const hubMat = new THREE.MeshStandardMaterial({
-        color: 0x15181e,
-        roughness: 0.28,
-        metalness: 0.8,
-      });
-      grp.add(new THREE.Mesh(hubGeo, hubMat));
-
-      const ringGeo = new THREE.TorusGeometry(0.28, 0.04, 8, 20);
-      const ringMat = new THREE.MeshBasicMaterial({ color: 0xd95d24 });
-      grp.add(new THREE.Mesh(ringGeo, ringMat));
-
-      const barGeo = new THREE.BoxGeometry(0.16, 0.16, 4.0);
-      const barMat = new THREE.MeshStandardMaterial({
-        color: 0x4b5361,
-        roughness: 0.4,
-        metalness: 0.72,
-      });
-      const bar = new THREE.Mesh(barGeo, barMat);
-      bar.position.z = -1.2;
-      grp.add(bar);
-
-      this.courseGroup.add(grp);
-      this.anchorMesh = grp;
+      this.anchorMesh = this.buildSwingAnchorMesh(layout.swingAnchor);
     }
+    if (layout.extraSwings) {
+      for (const sw of layout.extraSwings) {
+        this.extraAnchorMeshes.push(this.buildSwingAnchorMesh(sw));
+      }
+    }
+  }
+
+  private buildLiftMesh(l: LiftDef): THREE.Group {
+    const guideH = l.yEnd + 1.4;
+    const guideGeo = new THREE.CylinderGeometry(0.075, 0.075, guideH, 8);
+    const guideMat = new THREE.MeshStandardMaterial({
+      color: 0x4b5361,
+      roughness: 0.32,
+      metalness: 0.8,
+    });
+    for (const sx of [-l.w / 2 + 0.25, l.w / 2 - 0.25]) {
+      const col = new THREE.Mesh(guideGeo, guideMat);
+      col.position.set(l.x + sx, guideH / 2, l.z - l.d / 2 - 0.14);
+      this.courseGroup.add(col);
+    }
+
+    const grp = new THREE.Group();
+    const platGeo = new THREE.BoxGeometry(l.w, l.h, l.d);
+    const platMat = new THREE.MeshStandardMaterial({
+      color: 0xfbfcfd,
+      roughness: 0.68,
+      metalness: 0.06,
+    });
+    const plat = new THREE.Mesh(platGeo, platMat);
+    plat.castShadow = true;
+    plat.receiveShadow = true;
+    grp.add(plat);
+
+    const stripeGeo = new THREE.BoxGeometry(l.w + 0.02, 0.08, l.d + 0.02);
+    const stripeMat = new THREE.MeshBasicMaterial({ color: 0xd95d24 });
+    const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+    stripe.position.y = l.h / 2 - 0.03;
+    grp.add(stripe);
+
+    const edges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(platGeo),
+      this.sharedEdgeMat
+    );
+    edges.visible = this.showEdges;
+    grp.add(edges);
+    this.edgeObjects.push(edges);
+
+    grp.position.set(l.x, l.yStart, l.z);
+    this.courseGroup.add(grp);
+    return grp;
+  }
+
+  private buildSwingAnchorMesh(a: SwingAnchorDef): THREE.Group {
+    const grp = new THREE.Group();
+    grp.position.set(a.x, a.y, a.z);
+
+    const hubGeo = new THREE.SphereGeometry(0.18, 12, 12);
+    const hubMat = new THREE.MeshStandardMaterial({
+      color: 0x15181e,
+      roughness: 0.28,
+      metalness: 0.8,
+    });
+    grp.add(new THREE.Mesh(hubGeo, hubMat));
+
+    const ringGeo = new THREE.TorusGeometry(0.28, 0.04, 8, 20);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xd95d24 });
+    grp.add(new THREE.Mesh(ringGeo, ringMat));
+
+    const barGeo = new THREE.BoxGeometry(0.16, 0.16, 4.0);
+    const barMat = new THREE.MeshStandardMaterial({
+      color: 0x4b5361,
+      roughness: 0.4,
+      metalness: 0.72,
+    });
+    const bar = new THREE.Mesh(barGeo, barMat);
+    bar.position.z = -1.2;
+    grp.add(bar);
+
+    this.courseGroup.add(grp);
+    return grp;
   }
 
   private buildRampMesh(ramp: RampDef): void {
@@ -580,6 +639,15 @@ export class ThreeStudioEngine {
       );
     }
 
+    if (telemetry.extraLiftPositions) {
+      for (const lp of telemetry.extraLiftPositions) {
+        const mesh = this.extraLiftMeshes.get(lp.id);
+        if (mesh) {
+          mesh.position.set(lp.pos.x, lp.pos.y, lp.pos.z);
+        }
+      }
+    }
+
     if (this.targetOrbMesh) {
       this.targetOrbMesh.rotation.y += dt * 0.45;
     }
@@ -596,9 +664,12 @@ export class ThreeStudioEngine {
 
     const safeDt = Math.min(dt, 0.05);
     if (this.cameraMode === 'follow' && !this.userOrbiting) {
-      if (this.currentLayout.id === 'chaining_moves') {
-        _targetPos.set(telemetry.position.x + 2.4, Math.max(1.8, telemetry.position.y + 0.6), 0);
-        _desiredCamPos.set(_targetPos.x - 1.4, _targetPos.y + 3.4, 15.8);
+      if (
+        this.currentLayout.id === 'chaining_moves' ||
+        this.currentLayout.id === 'generated_course'
+      ) {
+        _targetPos.set(telemetry.position.x + 2.8, Math.max(1.8, telemetry.position.y + 0.65), telemetry.position.z * 0.3);
+        _desiredCamPos.set(_targetPos.x - 1.8, _targetPos.y + 3.6, 16.0);
       } else if (
         this.currentLayout.id === 'turn_in_place' ||
         this.currentLayout.id === 'independent_facing' ||

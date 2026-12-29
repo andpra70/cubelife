@@ -1,4 +1,5 @@
 import { CourseLayout, MechanicId, Vec3 } from './types';
+import { generateArticulatedCourse } from './levelGenerator';
 
 function makeSlopeHeightFn() {
   return (x: number): number => {
@@ -904,5 +905,8 @@ export function buildCourseLayout(id: MechanicId): CourseLayout {
         demoLoopDuration: 9.2,
         cameraHint: { offset: [1.5, 5.2, 16.5], target: [2.5, 2.0, 0] },
       };
+
+    case 'generated_course':
+      return generateArticulatedCourse(4207, 'long');
   }
 }
