@@ -1,0 +1,6 @@
+{
+  "name": "Kinetic Lab — Atlante dei Movimenti 3D",
+  "description": "Laboratorio interattivo 3D di game feel e meccaniche di movimento con fisica Rapier 3D, motore Three.js PBR e modalità Raytracer WebGPU / WebGL2.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

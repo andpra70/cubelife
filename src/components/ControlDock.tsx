@@ -1,0 +1,446 @@
+import { useEffect, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Play,
+  Gamepad2,
+  RotateCcw,
+  SlidersHorizontal,
+  Compass,
+  Grid,
+  Cpu,
+  Camera,
+} from 'lucide-react';
+import { MECHANICS, MECHANIC_CATEGORIES } from '../data/mechanics';
+import {
+  CameraMode,
+  MechanicCategory,
+  MechanicId,
+  PhysicsParams,
+  RaytracerBackend,
+  RendererMode,
+} from '../physics/types';
+
+interface ControlDockProps {
+  activeMechanic: MechanicId;
+  onSelectMechanic: (id: MechanicId) => void;
+  activeMode: 'demo' | 'manual';
+  onToggleMode: (mode: 'demo' | 'manual') => void;
+  onReset: () => void;
+  rendererMode: RendererMode;
+  onChangeRenderer: (mode: RendererMode) => void;
+  raytracerBackend: RaytracerBackend;
+  showVectors: boolean;
+  onToggleVectors: () => void;
+  showEdges: boolean;
+  onToggleEdges: () => void;
+  cameraMode: CameraMode;
+  onChangeCamera: (mode: CameraMode) => void;
+  params: PhysicsParams;
+  onChangeParams: (next: PhysicsParams) => void;
+  onResetParams: () => void;
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
+}
+
+export function ControlDock({
+  activeMechanic,
+  onSelectMechanic,
+  activeMode,
+  onToggleMode,
+  onReset,
+  rendererMode,
+  onChangeRenderer,
+  raytracerBackend,
+  showVectors,
+  onToggleVectors,
+  showEdges,
+  onToggleEdges,
+  cameraMode,
+  onChangeCamera,
+  params,
+  onChangeParams,
+  onResetParams,
+  collapsed,
+  onToggleCollapsed,
+}: ControlDockProps) {
+  const [selectedCat, setSelectedCat] = useState<MechanicCategory>('combo');
+  const [showTuning, setShowTuning] = useState(false);
+
+  const currentMeta = MECHANICS.find((m) => m.id === activeMechanic);
+  useEffect(() => {
+    if (currentMeta) {
+      setSelectedCat(currentMeta.category);
+    }
+  }, [currentMeta?.id, currentMeta?.category]);
+
+  const effectiveCat =
+    selectedCat && MECHANICS.some((m) => m.category === selectedCat)
+      ? selectedCat
+      : currentMeta?.category ?? 'combo';
+
+  const visibleMechanics = MECHANICS.filter((m) => m.category === effectiveCat);
+
+  const cycleCamera = () => {
+    const order: CameraMode[] = ['follow', 'side', 'orbit'];
+    const idx = order.indexOf(cameraMode);
+    onChangeCamera(order[(idx + 1) % order.length]);
+  };
+
+  const cameraLabel =
+    cameraMode === 'follow'
+      ? 'Segui'
+      : cameraMode === 'side'
+        ? 'Profilo'
+        : 'Orbita';
+
+  const rtBadge =
+    rendererMode === 'raytracer'
+      ? raytracerBackend === 'webgpu'
+        ? 'WebGPU WGSL'
+        : raytracerBackend === 'webgl2-sdf'
+          ? 'Raymarch GL2'
+          : 'Raytracer'
+      : 'Three.js PBR';
+
+  return (
+    <div
+      className="fixed left-1/2 bottom-4 z-20 flex flex-col items-center transition-transform duration-200 ease-out"
+      style={{
+        transform: collapsed
+          ? 'translate(-50%, calc(100% - 34px))'
+          : 'translate(-50%, 0)',
+        width: 'min(1060px, 95vw)',
+      }}
+    >
+      {/* Inline expandable physics parameters tray above the dock */}
+      {showTuning && !collapsed && (
+        <div className="mb-2 w-full rounded-xl border border-[#d1d6de] bg-[#ffffffeb] px-5 py-3.5 shadow-[0_8px_28px_rgba(20,23,28,0.08)]">
+          <div className="mb-2.5 flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#14171c]">
+              Parametri fisici Rapier e game feel
+            </span>
+            <button
+              onClick={onResetParams}
+              className="text-xs font-medium text-[#555e6d] hover:text-[#14171c] transition-colors cursor-pointer"
+            >
+              Ripristina default
+            </button>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 text-xs">
+            <label className="flex flex-col gap-1.5">
+              <div className="flex justify-between text-[#4c5563]">
+                <span>Gravità</span>
+                <span className="font-mono tabular-nums text-[#14171c]">
+                  {params.gravity.toFixed(0)}
+                </span>
+              </div>
+              <input
+                type="range"
+                className="lab-slider"
+                min={14}
+                max={34}
+                step={1}
+                value={params.gravity}
+                onChange={(e) =>
+                  onChangeParams({ ...params, gravity: Number(e.target.value) })
+                }
+              />
+            </label>
+
+            <label className="flex flex-col gap-1.5">
+              <div className="flex justify-between text-[#4c5563]">
+                <span>Velocità</span>
+                <span className="font-mono tabular-nums text-[#14171c]">
+                  {params.moveSpeed.toFixed(1)}
+                </span>
+              </div>
+              <input
+                type="range"
+                className="lab-slider"
+                min={5}
+                max={14}
+                step={0.2}
+                value={params.moveSpeed}
+                onChange={(e) =>
+                  onChangeParams({ ...params, moveSpeed: Number(e.target.value) })
+                }
+              />
+            </label>
+
+            <label className="flex flex-col gap-1.5">
+              <div className="flex justify-between text-[#4c5563]">
+                <span>Air steering</span>
+                <span className="font-mono tabular-nums text-[#14171c]">
+                  {Math.round(params.airSteering * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                className="lab-slider"
+                min={0.1}
+                max={1.4}
+                step={0.05}
+                value={params.airSteering}
+                onChange={(e) =>
+                  onChangeParams({ ...params, airSteering: Number(e.target.value) })
+                }
+              />
+            </label>
+
+            <label className="flex flex-col gap-1.5">
+              <div className="flex justify-between text-[#4c5563]">
+                <span>Hold jump</span>
+                <span className="font-mono tabular-nums text-[#14171c]">
+                  {params.holdJumpBoost.toFixed(2)}×
+                </span>
+              </div>
+              <input
+                type="range"
+                className="lab-slider"
+                min={0.4}
+                max={1.5}
+                step={0.05}
+                value={params.holdJumpBoost}
+                onChange={(e) =>
+                  onChangeParams({ ...params, holdJumpBoost: Number(e.target.value) })
+                }
+              />
+            </label>
+
+            <label className="flex flex-col gap-1.5">
+              <div className="flex justify-between text-[#4c5563]">
+                <span>Rail coyote</span>
+                <span className="font-mono tabular-nums text-[#14171c]">
+                  {Math.round(params.railCoyoteTime * 1000)}ms
+                </span>
+              </div>
+              <input
+                type="range"
+                className="lab-slider"
+                min={0.05}
+                max={0.45}
+                step={0.01}
+                value={params.railCoyoteTime}
+                onChange={(e) =>
+                  onChangeParams({
+                    ...params,
+                    railCoyoteTime: Number(e.target.value),
+                  })
+                }
+              />
+            </label>
+
+            <label className="flex flex-col gap-1.5">
+              <div className="flex justify-between text-[#4c5563]">
+                <span>Soglia walk</span>
+                <span className="font-mono tabular-nums text-[#14171c]">
+                  {Math.round(params.analogWalkRatio * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                className="lab-slider"
+                min={0.18}
+                max={0.6}
+                step={0.02}
+                value={params.analogWalkRatio}
+                onChange={(e) =>
+                  onChangeParams({
+                    ...params,
+                    analogWalkRatio: Number(e.target.value),
+                  })
+                }
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* Collapse / Expand tab handle attached to top edge of dock */}
+      <button
+        onClick={onToggleCollapsed}
+        title="Mostra o nascondi controlli (H)"
+        className="flex items-center gap-1.5 rounded-t-lg border border-b-0 border-[#d1d6de] bg-[#fffffff0] px-3.5 py-1 text-[11px] font-medium text-[#434c5a] hover:text-[#14171c] transition-colors cursor-pointer"
+      >
+        {collapsed ? (
+          <>
+            <ChevronUp className="h-3.5 w-3.5" />
+            <span>Comandi</span>
+          </>
+        ) : (
+          <>
+            <ChevronDown className="h-3.5 w-3.5" />
+            <span>Nascondi</span>
+          </>
+        )}
+      </button>
+
+      {/* Main unified bottom dock container */}
+      <div className="w-full rounded-xl border border-[#d1d6de] bg-[#fffffff0] px-3 py-2.5 shadow-[0_12px_36px_rgba(20,23,28,0.1)]">
+        {/* Row 1: Category tabs + mechanic buttons */}
+        <div className="flex flex-col gap-2 border-b border-[#e5e8ee] pb-2.5">
+          <div className="flex items-center justify-between gap-2 overflow-x-auto thin-scroll">
+            <div className="flex items-center gap-1 shrink-0">
+              {MECHANIC_CATEGORIES.map((cat) => {
+                const isActive = cat.id === effectiveCat;
+                return (
+                  <button
+                    key={cat.id}
+                    onClick={() => {
+                      setSelectedCat(cat.id);
+                      const first = MECHANICS.find((m) => m.category === cat.id);
+                      if (first && currentMeta?.category !== cat.id) {
+                        onSelectMechanic(first.id);
+                      }
+                    }}
+                    className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-[#14171c] text-white'
+                        : 'text-[#525b6b] hover:bg-[#edf0f4] hover:text-[#14171c]'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="hidden sm:inline text-[11px] font-mono tabular-nums text-[#677181] whitespace-nowrap shrink-0">
+              {currentMeta
+                ? `${String(currentMeta.index).padStart(2, '0')} / ${MECHANICS.length}`
+                : ''}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto thin-scroll pb-0.5">
+            {visibleMechanics.map((m) => {
+              const active = m.id === activeMechanic;
+              return (
+                <button
+                  key={m.id}
+                  onClick={() => onSelectMechanic(m.id)}
+                  className={`whitespace-nowrap shrink-0 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'border-[#d95d24] bg-[#fdf3ee] text-[#9e3e12]'
+                      : 'border-[#dfe3ea] bg-white text-[#2f3642] hover:border-[#b7bec9] hover:bg-[#f7f8fa]'
+                  }`}
+                >
+                  <span className="font-mono text-[10px] mr-1 opacity-65 tabular-nums">
+                    {String(m.index).padStart(2, '0')}
+                  </span>
+                  {m.title}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Row 2: Transport, Renderer switch, Visual helpers, Tuning */}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-1.5">
+            {/* Auto-demo vs Manual control segmented switch */}
+            <div className="flex items-center rounded-md border border-[#d6dbe3] bg-[#f4f6f9] p-0.5">
+              <button
+                onClick={() => onToggleMode('demo')}
+                className={`flex items-center gap-1 whitespace-nowrap rounded px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                  activeMode === 'demo'
+                    ? 'bg-white text-[#14171c] shadow-xs'
+                    : 'text-[#5b6472] hover:text-[#14171c]'
+                }`}
+              >
+                <Play className="h-3 w-3" />
+                <span>Auto-demo</span>
+              </button>
+              <button
+                onClick={() => onToggleMode('manual')}
+                className={`flex items-center gap-1 whitespace-nowrap rounded px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                  activeMode === 'manual'
+                    ? 'bg-white text-[#14171c] shadow-xs'
+                    : 'text-[#5b6472] hover:text-[#14171c]'
+                }`}
+              >
+                <Gamepad2 className="h-3 w-3" />
+                <span>Manuale</span>
+              </button>
+            </div>
+
+            <button
+              onClick={onReset}
+              className="flex items-center gap-1 whitespace-nowrap rounded-md border border-[#d6dbe3] bg-white px-2.5 py-1.5 font-medium text-[#2f3642] hover:bg-[#f4f6f9] transition-colors cursor-pointer"
+              title="Riavvia stazione (R)"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Reset</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {/* Renderer backend switch: Three.js PBR vs Raytracer WebGPU / GL2 */}
+            <button
+              onClick={() =>
+                onChangeRenderer(rendererMode === 'webgl' ? 'raytracer' : 'webgl')
+              }
+              className={`flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1.5 font-medium transition-colors cursor-pointer ${
+                rendererMode === 'raytracer'
+                  ? 'border-[#d95d24] bg-[#fdf3ee] text-[#9e3e12]'
+                  : 'border-[#d6dbe3] bg-white text-[#2f3642] hover:bg-[#f4f6f9]'
+              }`}
+              title="Alterna fra Three.js PBR e Raytracer WebGPU (fallback WebGL2)"
+            >
+              <Cpu className="h-3.5 w-3.5" />
+              <span>{rtBadge}</span>
+            </button>
+
+            <button
+              onClick={onToggleVectors}
+              className={`flex items-center gap-1 whitespace-nowrap rounded-md border px-2.5 py-1.5 font-medium transition-colors cursor-pointer ${
+                showVectors
+                  ? 'border-[#14171c] bg-[#14171c] text-white'
+                  : 'border-[#d6dbe3] bg-white text-[#2f3642] hover:bg-[#f4f6f9]'
+              }`}
+              title="Mostra raycast suolo, vettore velocità e normali muro"
+            >
+              <Compass className="h-3.5 w-3.5" />
+              <span>Vettori</span>
+            </button>
+
+            <button
+              onClick={onToggleEdges}
+              className={`flex items-center gap-1 whitespace-nowrap rounded-md border px-2.5 py-1.5 font-medium transition-colors cursor-pointer ${
+                showEdges
+                  ? 'border-[#14171c] bg-[#14171c] text-white'
+                  : 'border-[#d6dbe3] bg-white text-[#2f3642] hover:bg-[#f4f6f9]'
+              }`}
+              title="Mostra contorni architettonici degli ostacoli"
+            >
+              <Grid className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Bordi</span>
+            </button>
+
+            <button
+              onClick={cycleCamera}
+              className="flex items-center gap-1 whitespace-nowrap rounded-md border border-[#d6dbe3] bg-white px-2.5 py-1.5 font-medium text-[#2f3642] hover:bg-[#f4f6f9] transition-colors cursor-pointer"
+              title="Cambia modalità telecamera"
+            >
+              <Camera className="h-3.5 w-3.5" />
+              <span>{cameraLabel}</span>
+            </button>
+
+            <button
+              onClick={() => setShowTuning((v) => !v)}
+              className={`flex items-center gap-1 whitespace-nowrap rounded-md border px-2.5 py-1.5 font-medium transition-colors cursor-pointer ${
+                showTuning
+                  ? 'border-[#14171c] bg-[#14171c] text-white'
+                  : 'border-[#d6dbe3] bg-white text-[#2f3642] hover:bg-[#f4f6f9]'
+              }`}
+              title="Apri parametri fisici regolabili"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>Parametri</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
