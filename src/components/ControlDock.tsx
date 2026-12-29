@@ -14,6 +14,8 @@ import {
   Shuffle,
   Square,
   BrainCircuit,
+  BarChart3,
+  Trash2,
 } from 'lucide-react';
 import { MECHANICS, MECHANIC_CATEGORIES } from '../data/mechanics';
 import { CourseLengthPreset } from '../physics/levelGenerator';
@@ -53,9 +55,12 @@ interface ControlDockProps {
   mlStats: MLTrainingStats;
   onStartTraining: () => void;
   onStopTraining: () => void;
+  onResetBrain: () => void;
   aiActive: boolean;
   onToggleAI: () => void;
   courseSeed: number | null;
+  targetCompletions: number;
+  onChangeTargetCompletions: (next: number) => void;
 }
 
 export function ControlDock({
@@ -84,12 +89,16 @@ export function ControlDock({
   mlStats,
   onStartTraining,
   onStopTraining,
+  onResetBrain,
   aiActive,
   onToggleAI,
   courseSeed,
+  targetCompletions,
+  onChangeTargetCompletions,
 }: ControlDockProps) {
   const [selectedCat, setSelectedCat] = useState<MechanicCategory | 'generator'>('combo');
   const [showTuning, setShowTuning] = useState(false);
+  const [showMlDetails, setShowMlDetails] = useState(true);
 
   const baseMechanics = MECHANICS.filter((m) => m.id !== 'generated_course');
   const currentMeta = MECHANICS.find((m) => m.id === activeMechanic);
@@ -288,6 +297,163 @@ export function ControlDock({
         </div>
       )}
 
+      {/* Expandable ML & Reinforcement Learning Telemetry Panel above the dock */}
+      {isGeneratorTab && showMlDetails && !collapsed && (
+        <div className="mb-2 w-full rounded-xl border border-[#d1d6de] bg-[#ffffffeb] px-4 py-3 shadow-[0_8px_28px_rgba(20,23,28,0.08)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e8ecf2] pb-2">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <span className="font-semibold text-[#14171c]">
+                Telemetria ML · Rinforzo & Generalizzazione
+              </span>
+              <span className="font-mono text-[11px] tabular-nums text-[#555e6d]">
+                {mlStats.backend === 'webgpu' ? 'WebGPU WGSL' : 'CPU Float32'} · Curriculum {mlStats.coursesPerGen}× percorsi/gen
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums">
+              <span className="text-[#14653f]">
+                +{mlStats.bestReward} rinforzo
+              </span>
+              <span className="text-[#9e3e12]">
+                -{mlStats.bestPenalty} penalità
+              </span>
+              <span className="text-[#4a5362]">
+                Chain {mlStats.bestChainScore}
+              </span>
+              <span className="text-[#4a5362]">
+                CP {mlStats.checkpointRecoveries}{mlStats.lastCriticalElement ? ` (${mlStats.lastCriticalElement})` : ''}
+              </span>
+              <span
+                className={
+                  mlStats.courseCompletions >= mlStats.targetCompletions
+                    ? 'text-[#14653f] font-semibold'
+                    : 'text-[#4a5362]'
+                }
+              >
+                Arrivi {mlStats.courseCompletions}/{mlStats.targetCompletions}
+              </span>
+              {mlStats.liveFloorFalls > 0 && (
+                <span className="text-[#9e3e12]">
+                  Cadute {mlStats.liveFloorFalls}
+                </span>
+              )}
+              <span className="text-[#4a5362]">
+                Livelli {mlStats.levelsCleared}
+              </span>
+              <span className="text-[#14171c] font-semibold">
+                Netto {mlStats.bestFitness}
+              </span>
+            </div>
+          </div>
+
+          <div className="mt-2.5 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-x-4 gap-y-2 text-[11px]">
+            <div>
+              <div className="text-[#677181]">Tentativi totali</div>
+              <div className="font-mono tabular-nums text-sm font-semibold text-[#14171c]">
+                {mlStats.attempts.toLocaleString('it-IT')}
+              </div>
+              <div className="font-mono tabular-nums text-[10px] text-[#677181]">
+                {mlStats.attemptsPerSec > 0 ? `${mlStats.attemptsPerSec} ep/s` : 'pronto'}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[#677181]">Generazione</div>
+              <div className="font-mono tabular-nums text-sm font-semibold text-[#14171c]">
+                {mlStats.generation}
+              </div>
+              <div className="font-mono tabular-nums text-[10px] text-[#677181]">
+                pop. {mlStats.populationSize}×{mlStats.coursesPerGen}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[#677181]">Rinforzo medio</div>
+              <div className="font-mono tabular-nums text-sm font-semibold text-[#14653f]">
+                +{mlStats.lastAvgReward}
+              </div>
+              <div className="font-mono tabular-nums text-[10px] text-[#677181]">
+                best +{mlStats.bestReward}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[#677181]">Penalità media</div>
+              <div className="font-mono tabular-nums text-sm font-semibold text-[#9e3e12]">
+                -{mlStats.lastAvgPenalty}
+              </div>
+              <div className="font-mono tabular-nums text-[10px] text-[#677181]">
+                best -{mlStats.bestPenalty}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[#677181]">Stalli & riavvii</div>
+              <div className="font-mono tabular-nums text-sm font-semibold text-[#14171c]">
+                {mlStats.totalStalls.toLocaleString('it-IT')}
+              </div>
+              <div className="font-mono tabular-nums text-[10px] text-[#9e3e12]">
+                ult. gen: {mlStats.lastGenStalls}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[#677181]">Generalizzazione</div>
+              <div className={`font-mono tabular-nums text-sm font-semibold ${mlStats.generalizationPct >= 80 ? 'text-[#14653f]' : 'text-[#14171c]'}`}>
+                {mlStats.generalizationPct}%
+              </div>
+              <div className="font-mono tabular-nums text-[10px] text-[#677181]">
+                su percorsi inediti
+              </div>
+            </div>
+          </div>
+
+          {/* Per-element chaining mastery bars */}
+          <div className="mt-2.5 grid grid-cols-3 sm:grid-cols-5 gap-x-2.5 gap-y-1.5 border-t border-[#e8ecf2] pt-2">
+            {(
+              [
+                ['belt', 'Nastro'],
+                ['slope_ribbon', 'Onda'],
+                ['vault', 'Vault'],
+                ['quick_turn', 'Q-Turn'],
+                ['ramp', 'Rampa'],
+                ['overhang', 'Trave'],
+                ['air_steer', 'Air-S'],
+                ['bridge', 'Ponte'],
+                ['jump_chain', 'Salti'],
+                ['rail', 'Rail'],
+                ['lift', 'Lift'],
+                ['wall_run', 'Wall'],
+                ['swing', 'Swing'],
+                ['acrobatics', 'Combo'],
+                ['carve', 'Carve'],
+              ] as const
+            ).map(([key, label]) => {
+              const pct = mlStats.elementMastery[key] ?? 0;
+              return (
+                <div key={key} className="flex flex-col gap-0.5">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-[#4a5362] truncate">{label}</span>
+                    <span className="font-mono tabular-nums text-[#14171c]">
+                      {pct}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e6eaf0]">
+                    <div
+                      className="h-full rounded-full transition-all duration-200"
+                      style={{
+                        width: `${pct}%`,
+                        backgroundColor:
+                          pct >= 80 ? '#1e8e5a' : pct >= 40 ? '#d95d24' : '#8b95a5',
+                      }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Collapse / Expand tab handle attached to top edge of dock */}
       <button
         onClick={onToggleCollapsed}
@@ -414,13 +580,33 @@ export function ControlDock({
                   <span>Genera percorso</span>
                 </button>
 
+                {/* Target clean completions X required before auto-stopping training */}
+                <div
+                  className="flex items-center rounded-md border border-[#d6dbe3] bg-[#f4f6f9] p-0.5"
+                  title="Numero minimo di completamenti puliti (X) prima di terminare l’addestramento"
+                >
+                  {[1, 3, 5, 10].map((x) => (
+                    <button
+                      key={x}
+                      onClick={() => onChangeTargetCompletions(x)}
+                      className={`whitespace-nowrap rounded px-1.5 py-1 font-mono text-[10px] font-medium transition-colors cursor-pointer ${
+                        targetCompletions === x
+                          ? 'bg-white text-[#14171c] shadow-xs'
+                          : 'text-[#5b6472] hover:text-[#14171c]'
+                      }`}
+                    >
+                      {x}×
+                    </button>
+                  ))}
+                </div>
+
                 {mlStats.isTraining ? (
                   <button
                     onClick={onStopTraining}
                     className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#b43c1e] bg-[#fdf3ee] px-2.5 py-1.5 font-medium text-[#9e3e12] hover:bg-[#f8dfd3] transition-colors cursor-pointer"
                   >
                     <Square className="h-3 w-3 fill-current" />
-                    <span>Ferma</span>
+                    <span>Ferma ({mlStats.courseCompletions}/{targetCompletions})</span>
                   </button>
                 ) : (
                   <button
@@ -428,7 +614,7 @@ export function ControlDock({
                     className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#d95d24] bg-[#fdf3ee] px-2.5 py-1.5 font-medium text-[#9e3e12] hover:bg-[#f8e2d6] transition-colors cursor-pointer"
                   >
                     <BrainCircuit className="h-3.5 w-3.5" />
-                    <span>Auto-addestra AI</span>
+                    <span>{mlStats.policyReady ? 'Rinforza AI' : 'Auto-addestra AI'}</span>
                   </button>
                 )}
 
@@ -446,60 +632,90 @@ export function ControlDock({
                   <Play className="h-3 w-3" />
                   <span>{aiActive ? 'AI attiva' : 'Esegui AI'}</span>
                 </button>
+
+                <button
+                  onClick={() => setShowMlDetails((v) => !v)}
+                  className={`flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1.5 font-medium transition-colors cursor-pointer ${
+                    showMlDetails
+                      ? 'border-[#14171c] bg-[#14171c] text-white'
+                      : 'border-[#d6dbe3] bg-white text-[#2f3642] hover:bg-[#f4f6f9]'
+                  }`}
+                  title="Mostra o nascondi metriche di rinforzo, penalità e generalizzazione"
+                >
+                  <BarChart3 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Dati ML</span>
+                </button>
+
+                <button
+                  onClick={onResetBrain}
+                  className="flex items-center justify-center rounded-md border border-[#d6dbe3] bg-white p-1.5 text-[#5b6472] hover:border-[#b43c1e] hover:text-[#9e3e12] transition-colors cursor-pointer"
+                  title="Azzera i pesi della rete neurale"
+                  aria-label="Azzera rete"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
               </div>
 
-              {/* Right quiet ML telemetry + inline SVG learning curve */}
-              <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums text-[#3f4756]">
-                <span>
-                  Gen {mlStats.generation}/{mlStats.maxGenerations}
-                </span>
+              {/* Right quiet ML telemetry + dual inline SVG learning curve */}
+              <div className="flex items-center gap-2.5 font-mono text-[11px] tabular-nums text-[#3f4756]">
+                <span>#{mlStats.attempts.toLocaleString('it-IT')}</span>
                 <span className="text-[#a6aebc]" aria-hidden="true">·</span>
-                <span>
-                  {mlStats.backend === 'webgpu' ? 'WebGPU WGSL' : 'CPU Float32'}
-                </span>
-                <span className="text-[#a6aebc]" aria-hidden="true">·</span>
-                <span className={mlStats.solved ? 'text-[#14653f] font-semibold' : ''}>
-                  {mlStats.bestProgressPct}%{mlStats.solved ? ' OK' : ''}
-                </span>
+                <span className="text-[#14653f]">+{mlStats.bestReward}</span>
+                <span className="text-[#9e3e12]">-{mlStats.bestPenalty}</span>
                 <span className="hidden md:inline text-[#a6aebc]" aria-hidden="true">·</span>
-                <span className="hidden md:inline">
-                  Err {mlStats.bestFalls}
-                </span>
-                <span className="hidden lg:inline text-[#a6aebc]" aria-hidden="true">·</span>
-                <span className="hidden lg:inline">
-                  Fit {mlStats.bestFitness}
+                <span className={`hidden md:inline ${mlStats.solved ? 'text-[#14653f] font-semibold' : ''}`}>
+                  Gen. {mlStats.generalizationPct}%
                 </span>
 
-                {/* Compact inline SVG fitness sparkline */}
+                {/* Compact inline SVG sparkline: Reward (green), Penalty (terracotta), Net Fitness (dark) */}
                 <svg
-                  width="76"
-                  height="22"
-                  viewBox="0 0 76 22"
+                  width="92"
+                  height="24"
+                  viewBox="0 0 92 24"
                   className="hidden sm:block shrink-0"
-                  aria-label="Curva di apprendimento fitness"
+                  aria-label="Curva rinforzo, penalità e fitness netto"
                 >
-                  <line x1="0" y1="20" x2="76" y2="20" stroke="#d9dde5" strokeWidth="1" />
+                  <line x1="0" y1="22" x2="92" y2="22" stroke="#d9dde5" strokeWidth="1" />
                   {mlStats.fitnessHistory.length > 1 && (() => {
-                    const hist = mlStats.fitnessHistory;
-                    const minV = Math.min(...hist);
-                    const maxV = Math.max(...hist);
-                    const span = Math.max(10, maxV - minV);
-                    const pts = hist
-                      .map((v, i) => {
-                        const px = (i / (hist.length - 1)) * 74 + 1;
-                        const py = 19 - ((v - minV) / span) * 16;
-                        return `${px.toFixed(1)},${py.toFixed(1)}`;
-                      })
-                      .join(' ');
+                    const fHist = mlStats.fitnessHistory;
+                    const rHist = mlStats.rewardHistory;
+                    const pHist = mlStats.penaltyHistory;
+                    const all = [...fHist, ...rHist, ...pHist];
+                    const minV = Math.min(...all);
+                    const maxV = Math.max(...all);
+                    const span = Math.max(20, maxV - minV);
+                    const toPts = (arr: number[]) =>
+                      arr
+                        .map((v, i) => {
+                          const px = (i / Math.max(1, arr.length - 1)) * 90 + 1;
+                          const py = 21 - ((v - minV) / span) * 19;
+                          return `${px.toFixed(1)},${py.toFixed(1)}`;
+                        })
+                        .join(' ');
                     return (
-                      <polyline
-                        fill="none"
-                        stroke={mlStats.solved ? '#1e8e5a' : '#d95d24'}
-                        strokeWidth="1.6"
-                        strokeLinejoin="round"
-                        strokeLinecap="round"
-                        points={pts}
-                      />
+                      <>
+                        <polyline
+                          fill="none"
+                          stroke="#d95d24"
+                          strokeWidth="1.2"
+                          strokeDasharray="2 2"
+                          points={toPts(pHist)}
+                        />
+                        <polyline
+                          fill="none"
+                          stroke="#1e8e5a"
+                          strokeWidth="1.4"
+                          points={toPts(rHist)}
+                        />
+                        <polyline
+                          fill="none"
+                          stroke="#14171c"
+                          strokeWidth="1.8"
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                          points={toPts(fHist)}
+                        />
+                      </>
                     );
                   })()}
                 </svg>

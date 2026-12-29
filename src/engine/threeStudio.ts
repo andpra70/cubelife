@@ -362,6 +362,11 @@ export class ThreeStudioEngine {
     if (layout.slopeCurve) {
       this.buildSlopeCurveMesh(layout.slopeCurve);
     }
+    if (layout.slopeCurves) {
+      for (const sc of layout.slopeCurves) {
+        this.buildSlopeCurveMesh(sc);
+      }
+    }
 
     if (layout.curveTrack) {
       this.buildCurveTrackMesh(layout.curveTrack);
@@ -535,30 +540,60 @@ export class ThreeStudioEngine {
   }
 
   private buildSlopeCurveMesh(curve: SlopeCurveDef): void {
+    const zc = curve.zCenter ?? 0;
+    const thick = curve.thickness;
     const shape = new THREE.Shape();
-    shape.moveTo(curve.xMin, -0.05);
-    for (let i = 0; i <= curve.segments; i++) {
-      const x = curve.xMin + ((curve.xMax - curve.xMin) * i) / curve.segments;
-      shape.lineTo(x, curve.heightAt(x));
+
+    if (thick && thick > 0) {
+      // Sculptural floating wavy ribbon with smooth thickness
+      for (let i = 0; i <= curve.segments; i++) {
+        const x = curve.xMin + ((curve.xMax - curve.xMin) * i) / curve.segments;
+        const y = curve.heightAt(x);
+        if (i === 0) shape.moveTo(x, y);
+        else shape.lineTo(x, y);
+      }
+      for (let i = curve.segments; i >= 0; i--) {
+        const x = curve.xMin + ((curve.xMax - curve.xMin) * i) / curve.segments;
+        shape.lineTo(x, curve.heightAt(x) - thick);
+      }
+      shape.closePath();
+    } else {
+      shape.moveTo(curve.xMin, -0.05);
+      for (let i = 0; i <= curve.segments; i++) {
+        const x = curve.xMin + ((curve.xMax - curve.xMin) * i) / curve.segments;
+        shape.lineTo(x, curve.heightAt(x));
+      }
+      shape.lineTo(curve.xMax, -0.05);
+      shape.closePath();
     }
-    shape.lineTo(curve.xMax, -0.05);
-    shape.closePath();
 
     const geo = new THREE.ExtrudeGeometry(shape, {
       depth: curve.zHalf * 2,
       bevelEnabled: false,
     });
-    geo.translate(0, 0, -curve.zHalf);
+    geo.translate(0, 0, zc - curve.zHalf);
 
     const mat = new THREE.MeshStandardMaterial({
-      color: 0xfafbfc,
-      roughness: 0.85,
-      metalness: 0.02,
+      color: thick ? 0xf2f4f8 : 0xfafbfc,
+      roughness: thick ? 0.62 : 0.85,
+      metalness: thick ? 0.08 : 0.02,
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     this.courseGroup.add(mesh);
+
+    // Subtle orange centerline runner stripe on wavy ribbons
+    if (thick && thick > 0) {
+      const stripPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= curve.segments; i++) {
+        const x = curve.xMin + ((curve.xMax - curve.xMin) * i) / curve.segments;
+        stripPts.push(new THREE.Vector3(x, curve.heightAt(x) + 0.025, zc));
+      }
+      const lineGeo = new THREE.BufferGeometry().setFromPoints(stripPts);
+      const lineMat = new THREE.LineBasicMaterial({ color: 0xd95d24 });
+      this.courseGroup.add(new THREE.Line(lineGeo, lineMat));
+    }
 
     const edges = new THREE.LineSegments(
       new THREE.EdgesGeometry(geo, 16),

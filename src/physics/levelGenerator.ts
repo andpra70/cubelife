@@ -5,6 +5,7 @@ import {
   LiftDef,
   RampDef,
   SegmentType,
+  SlopeCurveDef,
   SwingAnchorDef,
 } from './types';
 
@@ -22,9 +23,9 @@ function mulberry32(seed: number): () => number {
 export type CourseLengthPreset = 'medium' | 'long' | 'epic';
 
 const PRESET_SEGMENTS: Record<CourseLengthPreset, number> = {
-  medium: 8,
-  long: 12,
-  epic: 17,
+  medium: 10,
+  long: 15,
+  epic: 21,
 };
 
 /**
@@ -52,21 +53,27 @@ export function generateArticulatedCourse(
 
   const boxes: BoxPropDef[] = [];
   const ramps: RampDef[] = [];
+  const slopeCurves: SlopeCurveDef[] = [];
   const swings: SwingAnchorDef[] = [];
   const lifts: LiftDef[] = [];
   const segments: GeneratedSegmentHint[] = [];
 
-  // Pool guaranteeing variety so every generated course contains rich mechanics
+  // Pool guaranteeing EVERY requested movement, jump, acrobatics & wavy ribbon is chained!
   const mandatoryOrder: SegmentType[] = [
     'belt',
+    'slope_ribbon',
     'vault',
+    'quick_turn',
     'ramp',
     'overhang',
+    'air_steer',
     'bridge',
+    'jump_chain',
     'rail',
     'lift',
     'wall_run',
     'swing',
+    'acrobatics',
     'carve',
   ];
 
@@ -264,9 +271,9 @@ export function generateArticulatedCourse(
         boxes.push({
           id: `${idPrefix}_gate`,
           x: cursorX + w * 0.52,
-          y: cursorY + 1.85,
+          y: cursorY + 1.9,
           z: cursorZ,
-          w: 4.0,
+          w: 3.8,
           h: 2.55,
           d: 3.8,
           kind: 'overhang',
@@ -327,7 +334,7 @@ export function generateArticulatedCourse(
         // Pair of elevated grind rails with coyote-time ghost extension
         const r1W = 5.4;
         const r2W = 5.6;
-        const railY = cursorY + 0.45;
+        const railY = cursorY + 0.34;
         boxes.push({
           id: `${idPrefix}_r1`,
           x: cursorX + r1W * 0.5,
@@ -414,25 +421,25 @@ export function generateArticulatedCourse(
         const yHigh = Math.min(3.8, cursorY + 2.0);
         const liftDef: LiftDef = {
           id: `${idPrefix}_lift`,
-          x: cursorX + lw * 0.5 + 0.6,
+          x: cursorX + lw * 0.5 + 0.45,
           yStart: yLow - 0.24,
           yEnd: yHigh - 0.24,
           z: cursorZ,
           w: lw,
           h: 0.48,
-          d: 3.2,
-          speed: 1.05 + rng() * 0.25,
+          d: 3.4,
+          speed: 1.15 + rng() * 0.25,
         };
         lifts.push(liftDef);
         segments.push({
           type: 'lift',
           xStart: cursorX,
-          xEnd: cursorX + lw + 2.2,
+          xEnd: cursorX + lw + 1.9,
           y: yHigh,
           z: cursorZ,
           recommendedJump: true,
         });
-        cursorX += lw + 2.2;
+        cursorX += lw + 1.9;
         const upperW = 5.0;
         boxes.push({
           id: `${idPrefix}_upper`,
@@ -451,40 +458,29 @@ export function generateArticulatedCourse(
       }
 
       case 'wall_run': {
-        // Vertical wall-run corridor spanning between platforms
-        const wrLen = 9.0;
+        // Pure vertical wall-run corridor spanning the chasm (zero lower floor pad!)
+        const wrLen = 7.8;
         boxes.push({
           id: `${idPrefix}_wall`,
           x: cursorX + wrLen * 0.5 + 0.6,
           y: cursorY + 1.9,
-          z: cursorZ - 1.35,
+          z: cursorZ - 1.08,
           w: wrLen,
-          h: 4.4,
-          d: 0.52,
+          h: 4.5,
+          d: 0.56,
           kind: 'wall',
           accent: true,
-        });
-        // Safety lower floor bridge so beginners/early RL generations can keep flowing
-        boxes.push({
-          id: `${idPrefix}_sub_pad`,
-          x: cursorX + wrLen * 0.5 + 0.6,
-          y: Math.max(0.15, cursorY - 0.9),
-          z: cursorZ,
-          w: wrLen + 0.8,
-          h: 0.3,
-          d: 2.2,
-          kind: 'bridge',
         });
         segments.push({
           type: 'wall_run',
           xStart: cursorX,
           xEnd: cursorX + wrLen + 1.2,
           y: cursorY,
-          z: cursorZ,
+          z: cursorZ - 0.22,
           recommendedJump: true,
         });
         cursorX += wrLen + 1.2;
-        const padW = 4.6;
+        const padW = 4.8;
         boxes.push({
           id: `${idPrefix}_land`,
           x: cursorX + padW * 0.5,
@@ -492,7 +488,7 @@ export function generateArticulatedCourse(
           z: cursorZ,
           w: padW,
           h: 0.5,
-          d: 3.4,
+          d: 3.6,
           kind: 'platform',
         });
         cursorX += padW;
@@ -530,6 +526,252 @@ export function generateArticulatedCourse(
           d: 3.6,
           kind: 'platform',
           accent: true,
+        });
+        cursorX += landW;
+        break;
+      }
+
+      case 'slope_ribbon': {
+        // Long undulating elevated ribbon for smooth Slope Alignment pitch tracking
+        const ribbonLen = 14.0 + rng() * 3.0;
+        const x0 = cursorX;
+        const x1 = cursorX + ribbonLen;
+        const baseY = cursorY;
+        const zCenter = cursorZ;
+        const amp = 0.85 + rng() * 0.45;
+        const waves = 2; // smooth crests and valleys ending exactly flush at baseY
+        slopeCurves.push({
+          xMin: x0,
+          xMax: x1,
+          zHalf: 1.55,
+          zCenter,
+          thickness: 0.42,
+          segments: 28,
+          heightAt: (x: number) => {
+            const u = Math.max(0, Math.min(1, (x - x0) / ribbonLen));
+            const env = Math.sin(u * Math.PI); // 0 at both ends for seamless join
+            return baseY + Math.sin(u * Math.PI * 2 * waves) * amp * env + env * 0.35;
+          },
+        });
+        segments.push({
+          type: 'slope_ribbon',
+          xStart: x0,
+          xEnd: x1,
+          y: baseY,
+          z: zCenter,
+        });
+        cursorX = x1;
+        break;
+      }
+
+      case 'quick_turn': {
+        // High-tempo alternating lateral switchback pads requiring crisp responsive turns
+        const steps = 3;
+        const padW = 3.8;
+        const gap = 0.5;
+        let zCur = cursorZ;
+        for (let s = 0; s < steps; s++) {
+          const zNext = s % 2 === 0 ? (zCur >= 0 ? -1.6 : 1.6) : 0;
+          boxes.push({
+            id: `${idPrefix}_p${s}`,
+            x: cursorX + padW * 0.5,
+            y: cursorY - 0.22,
+            z: zNext,
+            w: padW,
+            h: 0.44,
+            d: 2.35,
+            kind: 'platform',
+            accent: s % 2 === 0,
+          });
+          boxes.push({
+            id: `${idPrefix}_curb${s}`,
+            x: cursorX + padW - 0.25,
+            y: cursorY + 0.04,
+            z: zNext,
+            w: 0.35,
+            h: 0.08,
+            d: 2.35,
+            kind: 'curb',
+            accent: true,
+          });
+          segments.push({
+            type: 'quick_turn',
+            xStart: cursorX,
+            xEnd: cursorX + padW + gap,
+            y: cursorY,
+            z: zNext,
+          });
+          cursorX += padW + gap;
+          zCur = zNext;
+        }
+        cursorZ = zCur;
+        break;
+      }
+
+      case 'air_steer': {
+        // Floating stepping islands offset in Z requiring mid-air steering without losing forward speed
+        const islands = 3;
+        const islW = 3.2;
+        const gap = 2.0;
+        let zCur = cursorZ;
+        for (let s = 0; s < islands; s++) {
+          cursorX += gap;
+          const zTarget = s === islands - 1 ? 0 : s % 2 === 0 ? 1.55 : -1.55;
+          boxes.push({
+            id: `${idPrefix}_isl${s}`,
+            x: cursorX + islW * 0.5,
+            y: cursorY - 0.22,
+            z: zTarget,
+            w: islW,
+            h: 0.44,
+            d: 2.25,
+            kind: 'bridge',
+            accent: s % 2 === 1,
+          });
+          segments.push({
+            type: 'air_steer',
+            xStart: cursorX - gap,
+            xEnd: cursorX + islW,
+            y: cursorY,
+            z: zTarget,
+            recommendedJump: true,
+          });
+          cursorX += islW;
+          zCur = zTarget;
+        }
+        cursorZ = zCur;
+        break;
+      }
+
+      case 'jump_chain': {
+        // Chained jump medley: low short-hop deck -> tall step -> slide-jump gap -> landing
+        const pad1W = 3.6;
+        boxes.push({
+          id: `${idPrefix}_start`,
+          x: cursorX + pad1W * 0.5,
+          y: cursorY - 0.25,
+          z: cursorZ,
+          w: pad1W,
+          h: 0.5,
+          d: 3.3,
+          kind: 'platform',
+        });
+        cursorX += pad1W + 1.8;
+
+        const stepY = Math.min(3.1, cursorY + 0.85);
+        const pad2W = 4.2;
+        boxes.push({
+          id: `${idPrefix}_mid`,
+          x: cursorX + pad2W * 0.5,
+          y: stepY - 0.25,
+          z: cursorZ,
+          w: pad2W,
+          h: 0.5,
+          d: 3.3,
+          kind: 'platform',
+          accent: true,
+        });
+        segments.push({
+          type: 'jump_chain',
+          xStart: cursorX - pad1W - 1.8,
+          xEnd: cursorX + pad2W,
+          y: stepY,
+          z: cursorZ,
+          recommendedJump: true,
+        });
+        cursorX += pad2W + 2.2;
+
+        const highY = Math.min(3.6, stepY + 0.65);
+        const pad3W = 4.4;
+        boxes.push({
+          id: `${idPrefix}_high`,
+          x: cursorX + pad3W * 0.5,
+          y: highY - 0.25,
+          z: cursorZ,
+          w: pad3W,
+          h: 0.5,
+          d: 3.3,
+          kind: 'platform',
+        });
+        segments.push({
+          type: 'jump_chain',
+          xStart: cursorX - 2.2,
+          xEnd: cursorX + pad3W,
+          y: highY,
+          z: cursorZ,
+          recommendedJump: true,
+        });
+        cursorY = highY;
+        cursorX += pad3W;
+        break;
+      }
+
+      case 'acrobatics': {
+        // Signature chained stunt combo: ramp launch -> landing-slide low gate -> vault brick -> rail exit!
+        const rampL = 3.8;
+        const rampH = 1.65;
+        ramps.push({
+          id: `${idPrefix}_ramp`,
+          x: cursorX + rampL * 0.5,
+          y: cursorY,
+          z: cursorZ,
+          length: rampL,
+          height: rampH,
+          width: 3.4,
+          dir: 1,
+        });
+        cursorX += rampL + 2.3;
+
+        const landW = 9.0;
+        boxes.push({
+          id: `${idPrefix}_deck`,
+          x: cursorX + landW * 0.5,
+          y: cursorY - 0.25,
+          z: cursorZ,
+          w: landW,
+          h: 0.5,
+          d: 3.6,
+          kind: 'platform',
+          accent: true,
+        });
+        // Low overhang requiring landing slide right on arrival
+        boxes.push({
+          id: `${idPrefix}_gate`,
+          x: cursorX + 2.6,
+          y: cursorY + 1.9,
+          z: cursorZ,
+          w: 3.2,
+          h: 2.55,
+          d: 3.8,
+          kind: 'overhang',
+          accent: true,
+        });
+        // Vault block right after exiting the low gate
+        boxes.push({
+          id: `${idPrefix}_vault`,
+          x: cursorX + 6.9,
+          y: cursorY + 0.45,
+          z: cursorZ,
+          w: 1.2,
+          h: 0.9,
+          d: 3.0,
+          kind: 'pillar',
+        });
+        segments.push({
+          type: 'acrobatics',
+          xStart: cursorX - rampL - 2.3,
+          xEnd: cursorX + 5.2,
+          y: cursorY,
+          z: cursorZ,
+          recommendedSlide: true,
+          recommendedJump: true,
+        });
+        segments.push({
+          type: 'acrobatics',
+          xStart: cursorX + 5.2,
+          xEnd: cursorX + landW,
+          y: cursorY,
+          z: cursorZ,
         });
         cursorX += landW;
         break;
@@ -645,6 +887,7 @@ export function generateArticulatedCourse(
     spawnYaw: Math.PI / 2,
     boxes,
     ramps,
+    slopeCurves,
     swingAnchor: swings[0],
     extraSwings: swings.slice(1),
     lift: lifts[0],

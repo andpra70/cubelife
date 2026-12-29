@@ -138,6 +138,11 @@ export type SegmentType =
   | 'lift'
   | 'swing'
   | 'belt'
+  | 'slope_ribbon'
+  | 'quick_turn'
+  | 'air_steer'
+  | 'jump_chain'
+  | 'acrobatics'
   | 'bridge'
   | 'carve'
   | 'goal';
@@ -157,6 +162,8 @@ export interface SlopeCurveDef {
   xMin: number;
   xMax: number;
   zHalf: number;
+  zCenter?: number;
+  thickness?: number;
   segments: number;
   heightAt: (x: number) => number;
 }
@@ -213,6 +220,7 @@ export interface CourseLayout {
   boxes: BoxPropDef[];
   ramps: RampDef[];
   slopeCurve?: SlopeCurveDef;
+  slopeCurves?: SlopeCurveDef[];
   curveTrack?: CurveTrackDef;
   swingAnchor?: SwingAnchorDef;
   extraSwings?: SwingAnchorDef[];
@@ -239,12 +247,56 @@ export interface MLTrainingStats {
   backend: 'webgpu' | 'cpu-float32';
   bestFitness: number;
   avgFitness: number;
+  bestReward: number;
+  bestPenalty: number;
+  lastAvgReward: number;
+  lastAvgPenalty: number;
+  attempts: number;
+  attemptsPerSec: number;
+  totalStalls: number;
+  lastGenStalls: number;
   bestProgressPct: number;
   bestFalls: number;
+  generalizationPct: number;
+  coursesPerGen: number;
+  elementMastery: Record<string, number>;
+  levelsCleared: number;
+  bestChainScore: number;
+  checkpointRecoveries: number;
+  lastCriticalElement: string;
+  courseCompletions: number;
+  targetCompletions: number;
+  liveFloorFalls: number;
   solved: boolean;
   fitnessHistory: number[];
+  rewardHistory: number[];
+  penaltyHistory: number[];
   populationSize: number;
   policyReady: boolean;
+}
+
+export interface KinematicCheckpoint {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  facingYaw: number;
+  pitch: number;
+  roll: number;
+  grounded: boolean;
+  onLift: boolean;
+  onLiftVelY: number;
+  railActive: boolean;
+  railCoyoteTimer: number;
+  coyoteTimer: number;
+  slideTimer: number;
+  wallRunTimer: number;
+  liftPhase: number;
+  extraLiftPhases: number[];
+  segmentType: string;
 }
 
 export interface DustBurst {
@@ -290,6 +342,8 @@ export interface CharacterTelemetry {
   coyoteTimer: number;
   wallNormal: Vec3 | null;
   swingActive: boolean;
+  swingCycles?: number;
+  swingStalled?: boolean;
   swingAnchor: Vec3 | null;
   railActive: boolean;
   facingLocked: boolean;
@@ -301,6 +355,7 @@ export interface CharacterTelemetry {
   activeLiftVelY: number;
   extraLiftPositions?: { id: string; pos: Vec3; velY: number }[];
   reachedGoal?: boolean;
+  touchedFloor?: boolean;
   demoPhase: string;
   physicsBackend: 'rapier3d';
   frameEvent: string | null;

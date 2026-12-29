@@ -14,6 +14,7 @@ import {
   CourseLayout,
   DEFAULT_PHYSICS_PARAMS,
   HudSnapshot,
+  KinematicCheckpoint,
   MechanicId,
   MLTrainingStats,
   PhysicsParams,
@@ -33,16 +34,52 @@ import { ReferenceModal } from './components/ReferenceModal';
 
 const INITIAL_ML_STATS: MLTrainingStats = {
   generation: 0,
-  maxGenerations: 45,
+  maxGenerations: 60,
   isTraining: false,
   backend: 'cpu-float32',
   bestFitness: 0,
   avgFitness: 0,
+  bestReward: 0,
+  bestPenalty: 0,
+  lastAvgReward: 0,
+  lastAvgPenalty: 0,
+  attempts: 0,
+  attemptsPerSec: 0,
+  totalStalls: 0,
+  lastGenStalls: 0,
   bestProgressPct: 0,
   bestFalls: 0,
+  generalizationPct: 0,
+  coursesPerGen: 3,
+  elementMastery: {
+    belt: 0,
+    slope_ribbon: 0,
+    vault: 0,
+    quick_turn: 0,
+    ramp: 0,
+    overhang: 0,
+    air_steer: 0,
+    bridge: 0,
+    jump_chain: 0,
+    rail: 0,
+    lift: 0,
+    wall_run: 0,
+    swing: 0,
+    acrobatics: 0,
+    carve: 0,
+  },
+  levelsCleared: 0,
+  bestChainScore: 0,
+  checkpointRecoveries: 0,
+  lastCriticalElement: '',
+  courseCompletions: 0,
+  targetCompletions: 3,
+  liveFloorFalls: 0,
   solved: false,
   fitnessHistory: [],
-  populationSize: 40,
+  rewardHistory: [],
+  penaltyHistory: [],
+  populationSize: 44,
   policyReady: false,
 };
 
@@ -89,6 +126,7 @@ export default function App() {
     activeMechanic,
     activeMode,
     aiActive,
+    coursePreset,
     rendererMode,
     showVectors,
     showEdges,
@@ -99,6 +137,7 @@ export default function App() {
     activeMechanic,
     activeMode,
     aiActive,
+    coursePreset,
     rendererMode,
     showVectors,
     showEdges,
@@ -116,6 +155,9 @@ export default function App() {
   const trainerRef = useRef<WebGPUNeuralTrainer | null>(null);
   const trainingCancelRef = useRef(false);
   const goalPauseRef = useRef(0);
+  const aiStallRef = useRef(0);
+  const checkpointsRef = useRef<KinematicCheckpoint[]>([]);
+  const recoverBannerRef = useRef<{ text: string; timer: number }>({ text: '', timer: 0 });
 
   // Keyboard input ref with edge-triggered press flags
   const keysRef = useRef({
@@ -133,11 +175,26 @@ export default function App() {
     lockFacing: false,
   });
 
+  // Helper ensuring a single persistent neural brain exists (restored from localStorage if saved)
+  const ensureTrainer = useCallback((layout: CourseLayout): WebGPUNeuralTrainer => {
+    if (!trainerRef.current) {
+      const tr = new WebGPUNeuralTrainer(layout, stateRef.current.params);
+      trainerRef.current = tr;
+      tr.ensureBackend().then(() => {
+        if (trainerRef.current === tr) setMlStats(tr.getStats());
+      });
+    } else {
+      trainerRef.current.setActiveCourse(layout, stateRef.current.params);
+    }
+    return trainerRef.current;
+  }, []);
+
   // Switch active mechanic course
   const applyMechanic = useCallback((id: MechanicId) => {
     trainingCancelRef.current = true;
     trainerRef.current?.setTrainingFlag(false);
     goalPauseRef.current = 0;
+    aiStallRef.current = 0;
 
     const layout = buildCourseLayout(id);
     layoutRef.current = layout;
@@ -158,24 +215,23 @@ export default function App() {
     setActiveMode('demo');
     if (id === 'generated_course') {
       setCourseSeed(layout.seed ?? null);
-      const tr = new WebGPUNeuralTrainer(layout, stateRef.current.params);
-      trainerRef.current = tr;
-      tr.ensureBackend().then(() => {
-        if (trainerRef.current === tr) setMlStats(tr.getStats());
-      });
+      const tr = ensureTrainer(layout);
       setMlStats(tr.getStats());
     }
-  }, []);
+  }, [ensureTrainer]);
 
   const handleGenerateCourse = useCallback(
     (presetOverride?: CourseLengthPreset) => {
       const usePreset = presetOverride ?? coursePreset;
       trainingCancelRef.current = true;
       goalPauseRef.current = 0;
+      aiStallRef.current = 0;
 
       const seed = Math.floor(Math.random() * 90000) + 1000;
       const layout = generateArticulatedCourse(seed, usePreset);
       layoutRef.current = layout;
+      checkpointsRef.current = [];
+      recoverBannerRef.current = { text: '', timer: 0 };
       if (physicsRef.current) {
         physicsRef.current.rebuild(layout);
       }
@@ -189,21 +245,32 @@ export default function App() {
         fallback2dRef.current.loadCourse(layout);
       }
 
-      const tr = new WebGPUNeuralTrainer(layout, stateRef.current.params);
-      trainerRef.current = tr;
-      setMlStats(tr.getStats());
-      tr.ensureBackend().then(() => {
-        if (trainerRef.current === tr) setMlStats(tr.getStats());
-      });
+      // IMPORTANT: keep the learned neural network weights across new courses!
+      const tr = ensureTrainer(layout);
+      tr.setTrainingFlag(false);
+      const stats = tr.getStats();
+      setMlStats(stats);
 
       setCoursePreset(usePreset);
       setCourseSeed(seed);
-      setAiActive(false);
+      // If a policy is already trained, let it run the brand-new course immediately!
+      setAiActive(stats.policyReady);
       setActiveMechanic('generated_course');
       setActiveMode('demo');
     },
-    [coursePreset]
+    [coursePreset, ensureTrainer]
   );
+
+  const handleResetBrain = useCallback(() => {
+    trainingCancelRef.current = true;
+    aiStallRef.current = 0;
+    const layout = layoutRef.current;
+    if (trainerRef.current) {
+      trainerRef.current.resetBrain(layout ?? undefined, stateRef.current.params);
+      setMlStats(trainerRef.current.getStats());
+    }
+    setAiActive(false);
+  }, []);
 
   const handleStopTraining = useCallback(() => {
     trainingCancelRef.current = true;
@@ -214,6 +281,9 @@ export default function App() {
   const handleReset = useCallback(() => {
     const layout = layoutRef.current;
     goalPauseRef.current = 0;
+    aiStallRef.current = 0;
+    checkpointsRef.current = [];
+    recoverBannerRef.current = { text: '', timer: 0 };
     if (physicsRef.current && layout) {
       physicsRef.current.rebuild(layout);
     }
@@ -230,41 +300,61 @@ export default function App() {
     }
   }, []);
 
+  const [targetCompletions, setTargetCompletions] = useState(3);
+
+  const handleChangeTargetCompletions = useCallback((next: number) => {
+    setTargetCompletions(next);
+    trainerRef.current?.setTargetCompletions(next);
+    setMlStats((prev) => ({ ...prev, targetCompletions: next }));
+  }, []);
+
   const handleStartTraining = useCallback(async () => {
-    if (stateRef.current.activeMechanic !== 'generated_course' || !trainerRef.current) {
+    if (stateRef.current.activeMechanic !== 'generated_course' || !layoutRef.current) {
       handleGenerateCourse(coursePreset);
-      await new Promise((r) => window.setTimeout(r, 30));
+      await new Promise((r) => window.setTimeout(r, 20));
     }
-    const trainer = trainerRef.current;
     const layout = layoutRef.current;
-    if (!trainer || !layout) return;
+    if (!layout) return;
+    const trainer = ensureTrainer(layout);
+    trainer.setTargetCompletions(targetCompletions);
 
     trainingCancelRef.current = false;
-    trainer.reset(layout, stateRef.current.params);
-    trainer.setTrainingFlag(true);
+    trainer.beginTrainingSession();
     setAiActive(false);
     setActiveMode('demo');
     setMlStats(trainer.getStats());
 
+    const startGen = trainer.getStats().generation;
+    const maxSafetyGens = startGen + 600;
     let latest = trainer.getStats();
+    const stopGoal =
+      latest.courseCompletions >= targetCompletions
+        ? latest.courseCompletions + targetCompletions
+        : targetCompletions;
+
     while (
       !trainingCancelRef.current &&
       trainerRef.current === trainer &&
-      latest.generation < latest.maxGenerations
+      latest.courseCompletions < stopGoal &&
+      latest.generation < maxSafetyGens
     ) {
-      latest = await trainer.stepGeneration();
+      // Run fast multi-generation bursts per frame budget until target X clean completions!
+      const sliceStart = performance.now();
+      do {
+        latest = await trainer.stepGeneration();
+        if (trainingCancelRef.current || trainerRef.current !== trainer) break;
+        if (latest.courseCompletions >= stopGoal) break;
+      } while (performance.now() - sliceStart < 28 && latest.generation < maxSafetyGens);
+
       if (trainerRef.current !== trainer) break;
       setMlStats(latest);
 
-      // Stop early once solved cleanly with zero errors and refined a few generations
-      if (latest.solved && latest.generation >= 12) {
-        break;
-      }
-      await new Promise((r) => window.setTimeout(r, 12));
+      if (latest.courseCompletions >= stopGoal) break;
+      await new Promise((r) => window.setTimeout(r, 4));
     }
 
     if (trainerRef.current === trainer) {
-      trainer.setTrainingFlag(false);
+      trainer.endTrainingSession();
       const finalStats = trainer.getStats();
       setMlStats(finalStats);
       if (finalStats.policyReady && !trainingCancelRef.current) {
@@ -273,7 +363,7 @@ export default function App() {
         setActiveMode('demo');
       }
     }
-  }, [coursePreset, handleGenerateCourse, handleReset]);
+  }, [coursePreset, ensureTrainer, handleGenerateCourse, handleReset, targetCompletions]);
 
   const handleToggleAI = useCallback(() => {
     if (!trainerRef.current?.getStats().policyReady) return;
@@ -528,7 +618,9 @@ export default function App() {
               controller.vel.x,
               controller.vel.y,
               controller.grounded,
-              controller.railCoyoteTimer
+              controller.railCoyoteTimer,
+              controller.wallNormal ? controller.wallNormal.z : 0,
+              controller.onLift ? controller.onLiftVelY : 0
             );
           }
 
@@ -542,20 +634,151 @@ export default function App() {
             externalInput
           );
 
+          if (externalInput && cur.showVectors && trainerRef.current) {
+            telemetry.rayLines.push(
+              ...trainerRef.current.getLiveVisionRays(
+                controller.pos.x,
+                controller.pos.y,
+                controller.pos.z
+              )
+            );
+          }
+
           if (externalInput) {
-            if (telemetry.reachedGoal) {
-              goalPauseRef.current += dt;
-              telemetry.demoPhase = 'Traguardo raggiunto dal modello AI!';
-              if (goalPauseRef.current > 1.6 && layoutRef.current) {
-                goalPauseRef.current = 0;
+            // 1. Continuously record safe elevated kinematic checkpoints spaced ~1.8m apart
+            const cps = checkpointsRef.current;
+            const lastCp = cps.length > 0 ? cps[cps.length - 1] : null;
+            if (
+              telemetry.grounded &&
+              !telemetry.touchedFloor &&
+              !telemetry.reachedGoal &&
+              telemetry.speed > 2.2 &&
+              (!lastCp || controller.pos.x - lastCp.x >= 1.8)
+            ) {
+              cps.push(controller.captureCheckpoint(physics));
+              if (cps.length > 48) cps.shift();
+            }
+
+            // Helper: pick run-up checkpoint ~3.5-5.5m before the critical fail point
+            // so the cube keeps exact forward dynamics/kinematics approaching the obstacle!
+            const triggerCheckpointRecovery = (failX: number, reason: string) => {
+              if (!layoutRef.current) return;
+              let chosen: KinematicCheckpoint | null = null;
+              for (let i = cps.length - 1; i >= 0; i--) {
+                const dist = failX - cps[i].x;
+                if (dist >= 2.8 && dist <= 7.2) {
+                  chosen = cps[i];
+                  break;
+                }
+              }
+              if (!chosen && cps.length > 0) {
+                chosen = cps[Math.max(0, cps.length - 2)];
+              }
+
+              if (chosen && trainerRef.current) {
+                // Targeted Go-Explore micro-RL burst right from the run-up checkpoint!
+                const { stats, cleared } = trainerRef.current.trainFromCheckpoint(chosen, failX, 8);
+                setMlStats(stats);
+                controller.restoreCheckpoint(chosen, physics);
+                trainerRef.current.resetPlaybackState();
+                // Keep checkpoints strictly up to the rewind point
+                while (cps.length > 0 && cps[cps.length - 1].x > chosen.x + 0.1) {
+                  cps.pop();
+                }
+                const label = chosen.segmentType || 'ostacolo';
+                recoverBannerRef.current = {
+                  text: cleared
+                    ? `Punto critico (${label}) risolto! Ripartenza dinamica (-${(failX - chosen.x).toFixed(1)}m)`
+                    : `${reason} · Rinforzo locale su ${label} (-${(failX - chosen.x).toFixed(1)}m)`,
+                  timer: 2.2,
+                };
+              } else {
+                // Fallback if failure happened right on the very start edge
                 physics.rebuild(layoutRef.current);
                 controller.reset(layoutRef.current);
                 trainerRef.current?.resetPlaybackState();
+                cps.length = 0;
+                recoverBannerRef.current = { text: `${reason} · Riavvio partenza`, timer: 1.4 };
+              }
+            };
+
+            if (recoverBannerRef.current.timer > 0) {
+              recoverBannerRef.current.timer -= dt;
+            }
+
+            if (telemetry.reachedGoal) {
+              aiStallRef.current = 0;
+              goalPauseRef.current += dt;
+              telemetry.demoPhase = 'Livello completato senza errori! Nuovo tracciato…';
+              if (goalPauseRef.current > 1.25 && layoutRef.current) {
+                goalPauseRef.current = 0;
+                cps.length = 0;
+                trainerRef.current?.recordLevelCleared();
+                const nextSeed = Math.floor(Math.random() * 90000) + 1000;
+                const nextLayout = generateArticulatedCourse(nextSeed, cur.coursePreset);
+                layoutRef.current = nextLayout;
+                physics.rebuild(nextLayout);
+                controller.reset(nextLayout);
+                studioRef.current?.loadCourse(nextLayout);
+                fallback2dRef.current?.loadCourse(nextLayout);
+                trainerRef.current?.setActiveCourse(nextLayout, cur.params);
+                setCourseSeed(nextSeed);
+                if (trainerRef.current) setMlStats(trainerRef.current.getStats());
+              }
+            } else if (telemetry.touchedFloor && layoutRef.current) {
+              aiStallRef.current = 0;
+              goalPauseRef.current = 0;
+              // Record penalized floor fall (-1200), reinforce from run-up snapshot, AND fully restart from spawn!
+              let cp: KinematicCheckpoint | null = null;
+              for (let i = cps.length - 1; i >= 0; i--) {
+                const dist = controller.pos.x - cps[i].x;
+                if (dist >= 2.8 && dist <= 7.2) {
+                  cp = cps[i];
+                  break;
+                }
+              }
+              if (trainerRef.current) {
+                const stats = trainerRef.current.recordFloorFall(controller.pos.x, cp);
+                setMlStats(stats);
+                trainerRef.current.resetPlaybackState();
+              }
+              physics.rebuild(layoutRef.current);
+              controller.reset(layoutRef.current);
+              cps.length = 0;
+              recoverBannerRef.current = {
+                text: 'Caduta a terra (-1200)! Riavvio dall’inizio…',
+                timer: 2.0,
+              };
+              telemetry.demoPhase = recoverBannerRef.current.text;
+            } else if (telemetry.swingStalled && layoutRef.current) {
+              aiStallRef.current = 0;
+              goalPauseRef.current = 0;
+              triggerCheckpointRecovery(controller.pos.x, 'Blocco corda: 2 giri (-1200)');
+              telemetry.demoPhase = recoverBannerRef.current.text;
+            } else if (
+              telemetry.speed < Math.max(0.48, cur.params.moveSpeed * 0.22) &&
+              !telemetry.swingActive
+            ) {
+              goalPauseRef.current = 0;
+              aiStallRef.current += dt;
+              if (aiStallRef.current > 0.72 && layoutRef.current) {
+                aiStallRef.current = 0;
+                triggerCheckpointRecovery(controller.pos.x, 'Blocco posizione (-1200)');
+                telemetry.demoPhase = recoverBannerRef.current.text;
+              } else {
+                telemetry.demoPhase = 'Analisi punto critico…';
               }
             } else {
               goalPauseRef.current = 0;
-              const be = trainerRef.current?.getStats().backend === 'webgpu' ? 'WebGPU' : 'CPU';
-              telemetry.demoPhase = `Esecuzione autonoma AI (${be})`;
+              aiStallRef.current = 0;
+              if (recoverBannerRef.current.timer > 0) {
+                telemetry.demoPhase = recoverBannerRef.current.text;
+              } else if (telemetry.swingActive) {
+                telemetry.demoPhase = `Su corda (giri: ${telemetry.swingCycles ?? 0}/2)`;
+              } else {
+                const be = trainerRef.current?.getStats().backend === 'webgpu' ? 'WebGPU' : 'CPU';
+                telemetry.demoPhase = `Chaining autonomo AI (${be}) · Checkpoint attivi: ${cps.length}`;
+              }
             }
           }
 
@@ -791,9 +1014,12 @@ export default function App() {
         mlStats={mlStats}
         onStartTraining={handleStartTraining}
         onStopTraining={handleStopTraining}
+        onResetBrain={handleResetBrain}
         aiActive={aiActive}
         onToggleAI={handleToggleAI}
         courseSeed={courseSeed}
+        targetCompletions={targetCompletions}
+        onChangeTargetCompletions={handleChangeTargetCompletions}
       />
 
       {/* Interactive Explanatory Guide */}

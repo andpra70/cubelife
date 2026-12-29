@@ -96,8 +96,9 @@ export class MovementController {
   public state: MoveState = 'idle';
   public grounded = true;
   public onLift = false;
-  private onLiftVelY = 0;
+  public onLiftVelY = 0;
   private activeSwingAnchor: SwingAnchorDef | null = null;
+  private touchedFloorPit = false;
   public jumpChain = 0;
   public holdCharge = 0;
   public coyoteTimer = 0;
@@ -130,6 +131,10 @@ export class MovementController {
   private swingAngle = -0.8;
   private swingAngularVel = 0;
   private swingCooldown = 0;
+  private swingReversals = 0;
+  private swingAccumAngle = 0;
+  private swingCycles = 0;
+  private swingStalled = false;
   private prevYaw = Math.PI / 2;
   private dustAccum = 0;
   private pendingBursts: DustBurst[] = [];
@@ -172,6 +177,7 @@ export class MovementController {
     this.onLift = false;
     this.onLiftVelY = 0;
     this.activeSwingAnchor = null;
+    this.touchedFloorPit = false;
     this.jumpChain = 0;
     this.holdCharge = 0;
     this.coyoteTimer = 0;
@@ -199,6 +205,10 @@ export class MovementController {
     this.jumpHeldPrev = false;
     this.jumpReleasedCut = false;
     this.swingCooldown = 0;
+    this.swingReversals = 0;
+    this.swingAccumAngle = 0;
+    this.swingCycles = 0;
+    this.swingStalled = false;
     this.carveProgress = 0;
     this.slideHeightFactor = 1;
     this.lastRampNormal = null;
@@ -206,6 +216,75 @@ export class MovementController {
     this.rayLines.length = 0;
     this.branches.length = 0;
     this.frameEvent = null;
+  }
+
+  public captureCheckpoint(physics: RapierPhysicsWorld): import('./types').KinematicCheckpoint {
+    const phases = physics.getLiftPhases();
+    const seg = senseUpcomingSegment(this.layout, this.pos.x);
+    return {
+      x: this.pos.x,
+      y: this.pos.y,
+      z: this.pos.z,
+      vx: this.vel.x,
+      vy: this.vel.y,
+      vz: this.vel.z,
+      yaw: this.yaw,
+      facingYaw: this.facingYaw,
+      pitch: this.pitch,
+      roll: this.roll,
+      grounded: this.grounded,
+      onLift: this.onLift,
+      onLiftVelY: this.onLiftVelY,
+      railActive: this.railActive,
+      railCoyoteTimer: this.railCoyoteTimer,
+      coyoteTimer: this.coyoteTimer,
+      slideTimer: this.slideTimer,
+      wallRunTimer: this.wallRunTimer,
+      liftPhase: phases.main,
+      extraLiftPhases: phases.extras,
+      segmentType: seg ? seg.type : 'floor',
+    };
+  }
+
+  public restoreCheckpoint(
+    cp: import('./types').KinematicCheckpoint,
+    physics: RapierPhysicsWorld
+  ): void {
+    this.pos.x = cp.x;
+    this.pos.y = cp.y;
+    this.pos.z = cp.z;
+    this.vel.x = cp.vx;
+    this.vel.y = cp.vy;
+    this.vel.z = cp.vz;
+    this.yaw = cp.yaw;
+    this.facingYaw = cp.facingYaw;
+    this.prevYaw = cp.yaw;
+    this.pitch = cp.pitch;
+    this.roll = cp.roll;
+    this.grounded = cp.grounded;
+    this.onLift = cp.onLift;
+    this.onLiftVelY = cp.onLiftVelY;
+    this.railActive = cp.railActive;
+    this.railCoyoteTimer = cp.railCoyoteTimer;
+    this.coyoteTimer = cp.coyoteTimer;
+    this.slideTimer = cp.slideTimer;
+    this.slideHeightFactor = cp.slideTimer > 0 ? 0.46 : 1;
+    this.wallRunTimer = cp.wallRunTimer;
+    this.diveActive = false;
+    this.rollTimer = 0;
+    this.vaultTimer = 0;
+    this.swingActive = false;
+    this.activeSwingAnchor = null;
+    this.swingCooldown = 0;
+    this.swingReversals = 0;
+    this.swingAccumAngle = 0;
+    this.swingCycles = 0;
+    this.swingStalled = false;
+    this.touchedFloorPit = false;
+    this.wallNormal = null;
+    this.lastRampNormal = null;
+    this.frameEvent = null;
+    physics.setLiftPhases(cp.liftPhase, cp.extraLiftPhases);
   }
 
   public consumeDustBursts(): DustBurst[] {
@@ -378,6 +457,8 @@ export class MovementController {
       coyoteTimer: Math.max(this.coyoteTimer, this.railCoyoteTimer),
       wallNormal: this.wallNormal ? { ...this.wallNormal } : null,
       swingActive: this.swingActive,
+      swingCycles: this.swingCycles,
+      swingStalled: this.swingStalled,
       swingAnchor: (() => {
         const a = this.getNearestSwingAnchor();
         return a ? { x: a.x, y: a.y, z: a.z } : null;
@@ -396,6 +477,7 @@ export class MovementController {
         velY: s.velY,
       })),
       reachedGoal: Boolean(this.layout.goalX && this.pos.x >= this.layout.goalX),
+      touchedFloor: this.touchedFloorPit,
       demoPhase: this.demoPhase,
       physicsBackend: 'rapier3d',
       frameEvent: this.frameEvent,
@@ -561,9 +643,24 @@ export class MovementController {
     if (this.swingActive && this.activeSwingAnchor) {
       const a = this.activeSwingAnchor;
       const L = a.ropeLength;
+      const prevAngVel = this.swingAngularVel;
       this.swingAngularVel += (-(params.gravity * 0.9) / L) * Math.sin(this.swingAngle) * dt;
       if (Math.abs(input.moveX) > 0.1) this.swingAngularVel += input.moveX * 1.5 * dt;
-      this.swingAngle += this.swingAngularVel * dt;
+      const dAngle = this.swingAngularVel * dt;
+      this.swingAngle += dAngle;
+      this.swingAccumAngle += Math.abs(dAngle);
+      if (
+        prevAngVel !== 0 &&
+        this.swingAngularVel !== 0 &&
+        Math.sign(prevAngVel) !== Math.sign(this.swingAngularVel)
+      ) {
+        this.swingReversals += 1;
+      }
+      this.swingCycles = Math.max(
+        Math.floor(this.swingReversals / 2),
+        Math.floor(this.swingAccumAngle / (Math.PI * 2))
+      );
+      this.swingStalled = this.swingCycles >= 2;
 
       this.pos.x = a.x + Math.sin(this.swingAngle) * L;
       this.pos.y = Math.max(this.layout.floorY + HALF_SIZE, a.y - Math.cos(this.swingAngle) * L);
@@ -600,6 +697,10 @@ export class MovementController {
         this.swingActive = false;
         this.activeSwingAnchor = null;
         this.swingCooldown = 0.55;
+        this.swingReversals = 0;
+        this.swingAccumAngle = 0;
+        this.swingCycles = 0;
+        this.swingStalled = false;
         this.vel.x = Math.max(vx * 1.18, 7.6);
         this.vel.y = Math.max(vy * 1.25 + 3.6, 6.8);
         this.state = 'jump';
@@ -624,6 +725,10 @@ export class MovementController {
           this.swingAngle = Math.atan2(this.pos.x - a.x, a.y - this.pos.y);
           const tanSpd = this.vel.x * Math.cos(this.swingAngle) + this.vel.y * Math.sin(this.swingAngle);
           this.swingAngularVel = clamp(tanSpd / a.ropeLength, 1.55, 3.2);
+          this.swingReversals = 0;
+          this.swingAccumAngle = 0;
+          this.swingCycles = 0;
+          this.swingStalled = false;
           this.triggerEvent('Aggancio pendolo', 'swing');
           this.emitDust(this.pos.x, this.pos.y, this.pos.z, 3, 0.2);
           return;
@@ -662,7 +767,13 @@ export class MovementController {
           this.vel.x = damp(this.vel.x, desiredVx * 1.04, 5, dt);
           this.vel.z = damp(this.vel.z, desiredVz * 1.04, 5, dt);
         } else {
-          this.slideHeightFactor = 1;
+          const underLowCeil =
+            physics.getOverhangCeilingAt(
+              this.pos.x,
+              this.pos.z,
+              this.pos.y - HALF_SIZE * this.slideHeightFactor
+            ) !== null;
+          this.slideHeightFactor = underLowCeil ? 0.46 : 1;
           const hSpd = Math.hypot(this.vel.x, this.vel.z);
           const dot =
             hSpd > 2.4 && rawLen > 0.2
@@ -716,26 +827,36 @@ export class MovementController {
       }
     }
 
-    // 6. Lateral wall check (analytic AABB proximity for instant reliability)
+    // 6. Lateral wall check (analytic AABB proximity — engages automatically over open chasm with no floor blocks/belts!)
     this.wallNormal = null;
-    if (!this.grounded) {
+    let wallFaceZ: number | null = null;
+    const underCheck = physics.findSupportingSurface(
+      this.pos.x,
+      this.pos.z,
+      this.pos.y - HALF_SIZE * this.slideHeightFactor
+    );
+    const overOpenChasm = underCheck.tag === 'floor';
+    if (!this.grounded || overOpenChasm) {
       for (const box of physics.getSolidObstacles()) {
         if (box.kind !== 'wall') continue;
         const inY =
           this.pos.y + HALF_SIZE > box.y - box.h * 0.5 &&
           this.pos.y - HALF_SIZE < box.y + box.h * 0.5;
         if (!inY) continue;
+        const zPad = overOpenChasm ? 1.05 : 0.52;
         const inZ =
-          this.pos.z + HALF_SIZE > box.z - box.d * 0.5 - 0.3 &&
-          this.pos.z - HALF_SIZE < box.z + box.d * 0.5 + 0.3;
+          this.pos.z + HALF_SIZE > box.z - box.d * 0.5 - zPad &&
+          this.pos.z - HALF_SIZE < box.z + box.d * 0.5 + zPad;
         const inX =
-          this.pos.x + HALF_SIZE > box.x - box.w * 0.5 - 0.3 &&
-          this.pos.x - HALF_SIZE < box.x + box.w * 0.5 + 0.3;
+          this.pos.x + HALF_SIZE > box.x - box.w * 0.5 - 0.35 &&
+          this.pos.x - HALF_SIZE < box.x + box.w * 0.5 + 0.35;
         if (inX && inZ) {
           if (Math.abs(this.pos.x - box.x) > box.w * 0.5) {
             this.wallNormal = { x: Math.sign(this.pos.x - box.x), y: 0, z: 0 };
           } else {
-            this.wallNormal = { x: 0, y: 0, z: Math.sign(this.pos.z - box.z) };
+            const signZ = Math.sign(this.pos.z - box.z) || 1;
+            this.wallNormal = { x: 0, y: 0, z: signZ };
+            wallFaceZ = box.z + signZ * (box.d * 0.5 + HALF_SIZE + 0.04);
           }
           break;
         }
@@ -824,18 +945,27 @@ export class MovementController {
     }
     this.jumpHeldPrev = input.jumpHeld;
 
-    // 8. Gravity or Wall Run reduced gravity
+    // 8. Gravity or Wall Run / Wall Walk (mandatory when wall exists with no floor block or belt underneath!)
     const isWallRunning =
       !this.grounded &&
       this.wallNormal !== null &&
       Math.abs(this.wallNormal.z) > 0.5 &&
-      Math.hypot(this.vel.x, this.vel.z) > 4.0 &&
-      this.wallRunTimer < 1.8;
+      (overOpenChasm || Math.hypot(this.vel.x, this.vel.z) > 3.6) &&
+      this.wallRunTimer < 2.8;
 
     if (isWallRunning) {
       this.wallRunTimer += dt;
-      this.vel.y -= params.gravity * 0.14 * dt;
-      this.vel.y = Math.max(this.vel.y, -0.4);
+      if (wallFaceZ !== null) {
+        this.pos.z = damp(this.pos.z, wallFaceZ, 16, dt);
+      }
+      if (overOpenChasm) {
+        // Zero drop when walking horizontally across an open-chasm wall!
+        this.vel.y = Math.max(this.vel.y, 0.0);
+        this.vel.x = Math.max(this.vel.x, 6.8);
+      } else {
+        this.vel.y -= params.gravity * 0.14 * dt;
+        this.vel.y = Math.max(this.vel.y, -0.35);
+      }
       this.state = 'wall_run';
     } else {
       if (this.grounded) this.wallRunTimer = 0;
@@ -960,6 +1090,11 @@ export class MovementController {
       this.onLift = support.tag.startsWith('lift:');
       this.onLiftVelY = support.liftVelY ?? 0;
       this.railActive = support.tag.startsWith('rail:');
+      this.touchedFloorPit =
+        support.tag === 'floor' &&
+        this.mechanicId === 'generated_course' &&
+        this.pos.x > this.layout.spawn.x + 1.2 &&
+        (!this.layout.goalX || this.pos.x < this.layout.goalX);
       if (support.beltSpeed && support.beltSpeed > 0.1) {
         this.vel.x = Math.max(this.vel.x, desiredVx + support.beltSpeed * 0.65);
         this.triggerEvent('Nastro trasportatore +boost');
@@ -976,7 +1111,19 @@ export class MovementController {
         this.squashXZ = 1.18;
         this.jumpReleasedCut = false;
         this.emitDust(this.pos.x, support.y + 0.05, this.pos.z, 4, 0.25, 0, 0.45, 0);
-        if (this.diveActive) {
+        const underLowLanding =
+          physics.getOverhangCeilingAt(
+            this.pos.x,
+            this.pos.z,
+            support.y
+          ) !== null;
+        if (input.slideHeld && underLowLanding) {
+          this.diveActive = false;
+          this.slideTimer = 0.85;
+          this.slideHeightFactor = 0.46;
+          this.state = 'slide';
+          this.triggerEvent('Landing slide sotto trave', 'slide');
+        } else if (this.diveActive) {
           this.diveActive = false;
           this.rollTimer = 0.45;
           this.rollAngle = 0;

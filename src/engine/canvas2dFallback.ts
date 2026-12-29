@@ -123,21 +123,36 @@ export class Canvas2DFallbackRenderer {
     ctx.lineTo(w, floorPy);
     ctx.stroke();
 
-    // Slope curve hill
-    if (this.layout.slopeCurve) {
-      const c = this.layout.slopeCurve;
+    // Slope curve hill(s) & wavy ribbons
+    const allCurves = [
+      ...(this.layout.slopeCurve ? [this.layout.slopeCurve] : []),
+      ...(this.layout.slopeCurves ?? []),
+    ];
+    for (const c of allCurves) {
       ctx.beginPath();
-      ctx.moveTo(sx(c.xMin), sy(this.layout.floorY));
-      for (let i = 0; i <= c.segments; i++) {
-        const x = c.xMin + ((c.xMax - c.xMin) * i) / c.segments;
-        ctx.lineTo(sx(x), sy(c.heightAt(x)));
+      if (c.thickness && c.thickness > 0) {
+        for (let i = 0; i <= c.segments; i++) {
+          const x = c.xMin + ((c.xMax - c.xMin) * i) / c.segments;
+          if (i === 0) ctx.moveTo(sx(x), sy(c.heightAt(x)));
+          else ctx.lineTo(sx(x), sy(c.heightAt(x)));
+        }
+        for (let i = c.segments; i >= 0; i--) {
+          const x = c.xMin + ((c.xMax - c.xMin) * i) / c.segments;
+          ctx.lineTo(sx(x), sy(c.heightAt(x) - c.thickness));
+        }
+      } else {
+        ctx.moveTo(sx(c.xMin), sy(this.layout.floorY));
+        for (let i = 0; i <= c.segments; i++) {
+          const x = c.xMin + ((c.xMax - c.xMin) * i) / c.segments;
+          ctx.lineTo(sx(x), sy(c.heightAt(x)));
+        }
+        ctx.lineTo(sx(c.xMax), sy(this.layout.floorY));
       }
-      ctx.lineTo(sx(c.xMax), sy(this.layout.floorY));
       ctx.closePath();
-      ctx.fillStyle = '#fafbfc';
+      ctx.fillStyle = c.thickness ? '#f0f3f8' : '#fafbfc';
       ctx.fill();
       if (this.showEdges) {
-        ctx.strokeStyle = '#1f252e';
+        ctx.strokeStyle = c.thickness ? '#d95d24' : '#1f252e';
         ctx.lineWidth = 1.5;
         ctx.stroke();
       }

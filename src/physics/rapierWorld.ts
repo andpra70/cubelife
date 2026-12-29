@@ -58,7 +58,8 @@ export function sampleSlopeCurve(
   z: number
 ): SurfaceSample | null {
   if (x < curve.xMin - 0.15 || x > curve.xMax + 0.15) return null;
-  if (Math.abs(z) > curve.zHalf + 0.2) return null;
+  const zc = curve.zCenter ?? 0;
+  if (Math.abs(z - zc) > curve.zHalf + 0.2) return null;
 
   const clampedX = Math.max(curve.xMin, Math.min(curve.xMax, x));
   const y = curve.heightAt(clampedX);
@@ -164,9 +165,14 @@ export class RapierPhysicsWorld {
       this.addRampCollider(ramp);
     }
 
-    // Curved hill trimesh collider
+    // Curved hill / wavy ribbon trimesh colliders
     if (layout.slopeCurve) {
       this.addSlopeCurveCollider(layout.slopeCurve);
+    }
+    if (layout.slopeCurves) {
+      for (const sc of layout.slopeCurves) {
+        this.addSlopeCurveCollider(sc);
+      }
     }
 
     // Primary kinematic lift platform
@@ -259,11 +265,12 @@ export class RapierPhysicsWorld {
     const verts: number[] = [];
     const indices: number[] = [];
 
+    const zc = curve.zCenter ?? 0;
     for (let i = 0; i <= cols; i++) {
       const x = curve.xMin + ((curve.xMax - curve.xMin) * i) / cols;
       const y = curve.heightAt(x);
-      verts.push(x, y, -curve.zHalf);
-      verts.push(x, y, curve.zHalf);
+      verts.push(x, y, zc - curve.zHalf);
+      verts.push(x, y, zc + curve.zHalf);
     }
 
     for (let i = 0; i < cols; i++) {
@@ -311,6 +318,35 @@ export class RapierPhysicsWorld {
     if (anyMoved) {
       this.world.step();
     }
+  }
+
+  public getLiftPhases(): { main: number; extras: number[] } {
+    return {
+      main: this.liftPhase,
+      extras: this.extraLiftStates.map((s) => s.phase),
+    };
+  }
+
+  public setLiftPhases(main: number, extras: number[]): void {
+    this.liftPhase = main;
+    if (this.layout.lift && this.liftBody) {
+      const l = this.layout.lift;
+      const s = 0.5 - 0.5 * Math.cos(this.liftPhase);
+      const nextY = l.yStart + (l.yEnd - l.yStart) * s;
+      this.liftPos = { x: l.x, y: nextY, z: l.z };
+      this.liftVelocityY = 0;
+      this.liftBody.setNextKinematicTranslation({ x: l.x, y: nextY, z: l.z });
+    }
+    for (let i = 0; i < this.extraLiftStates.length; i++) {
+      const st = this.extraLiftStates[i];
+      if (i < extras.length) st.phase = extras[i];
+      const s = 0.5 - 0.5 * Math.cos(st.phase);
+      const nextY = st.def.yStart + (st.def.yEnd - st.def.yStart) * s;
+      st.pos = { x: st.def.x, y: nextY, z: st.def.z };
+      st.velY = 0;
+      st.body.setNextKinematicTranslation(st.pos);
+    }
+    this.world.step();
   }
 
   /**
@@ -401,11 +437,19 @@ export class RapierPhysicsWorld {
       }
     }
 
-    // 4. Check curved slope hill (exact analytic height & smooth normal)
+    // 4. Check curved slope hill(s) / wavy ribbons (exact analytic height & smooth normal)
     if (this.layout.slopeCurve) {
       const ss = sampleSlopeCurve(this.layout.slopeCurve, x, z);
       if (ss && ss.y <= footY + tolerance + 0.35 && ss.y >= best.y) {
         best = ss;
+      }
+    }
+    if (this.layout.slopeCurves) {
+      for (const sc of this.layout.slopeCurves) {
+        const ss = sampleSlopeCurve(sc, x, z);
+        if (ss && ss.y <= footY + tolerance + 0.38 && ss.y >= best.y) {
+          best = ss;
+        }
       }
     }
 
